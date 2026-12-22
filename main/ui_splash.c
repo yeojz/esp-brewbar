@@ -21,6 +21,8 @@ static const lv_point_precise_t WEIGHT[] = {
 #define POINT_COUNT (sizeof PRESSURE / sizeof PRESSURE[0])
 _Static_assert(sizeof WEIGHT == sizeof PRESSURE, "both curves draw point by point together");
 
+static lv_obj_t *s_splash; /* NULL when not on screen */
+
 static lv_obj_t *add_curve(lv_obj_t *parent, uint32_t color)
 {
     lv_obj_t *line = lv_line_create(parent);
@@ -59,8 +61,16 @@ static void on_tap(lv_event_t *e)
     lv_obj_delete_async(lv_event_get_current_target(e));
 }
 
-void ui_splash_show(void)
+static void on_deleted(lv_event_t *e)
 {
+    s_splash = NULL;
+}
+
+static void build(void)
+{
+    if (s_splash) {
+        return;
+    }
     lv_obj_t *splash = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(splash);
     lv_obj_set_size(splash, LV_PCT(100), LV_PCT(100));
@@ -68,6 +78,8 @@ void ui_splash_show(void)
     lv_obj_set_style_bg_opa(splash, LV_OPA_COVER, 0);
     lv_obj_add_flag(splash, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(splash, on_tap, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(splash, on_deleted, LV_EVENT_DELETE, NULL);
+    s_splash = splash;
 
     animate(add_curve(splash, COLOR_WEIGHT), draw_weight);
     animate(add_curve(splash, COLOR_PRESSURE), draw_pressure);
@@ -82,6 +94,22 @@ void ui_splash_show(void)
 
     lv_obj_t *tagline = make_label(splash, &lv_font_montserrat_16, COLOR_MUTED, "Espresso and pour-over monitor");
     lv_obj_align(tagline, LV_ALIGN_CENTER, 0, 96);
+}
 
-    lv_obj_delete_delayed(splash, DRAW_MS + HOLD_MS);
+void ui_splash_show(void)
+{
+    build();
+    lv_obj_delete_delayed(s_splash, DRAW_MS + HOLD_MS);
+}
+
+void ui_splash_open(void)
+{
+    build();
+}
+
+void ui_splash_close(void)
+{
+    if (s_splash) {
+        lv_obj_delete(s_splash);
+    }
 }

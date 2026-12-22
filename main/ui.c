@@ -257,6 +257,12 @@ static void on_device_forget(lv_event_t *e)
 
 /* Main screen */
 
+/* Easter egg: replays the start-up screen, which stays until tapped. */
+static void on_timer_tapped(lv_event_t *e)
+{
+    ui_splash_open();
+}
+
 static void build_top_bar(lv_obj_t *scr)
 {
     s_ui.ble_button = make_button(scr, 100, 48, "", on_open_devices, NULL, &s_ui.ble_label);
@@ -264,6 +270,8 @@ static void build_top_bar(lv_obj_t *scr)
 
     s_ui.timer_label = make_label(scr, &lv_font_montserrat_28, COLOR_TEXT, "0.0 s");
     lv_obj_align(s_ui.timer_label, LV_ALIGN_TOP_MID, 0, 16);
+    lv_obj_set_ext_click_area(s_ui.timer_label, 14);
+    lv_obj_add_event_cb(s_ui.timer_label, on_timer_tapped, LV_EVENT_CLICKED, NULL);
 
     s_ui.history_button = make_button(scr, 48, 48, LV_SYMBOL_LIST, on_history, NULL, NULL);
     lv_obj_set_pos(s_ui.history_button, 116, 8);
@@ -1028,11 +1036,14 @@ static void refresh_main(const app_view_t *v)
         lv_obj_set_state(s_ui.shot_locked[i], LV_STATE_DISABLED, in_shot);
         lv_obj_set_style_opa(s_ui.shot_locked[i], in_shot ? LV_OPA_40 : LV_OPA_COVER, 0);
     }
-    /* The ratio stays readable but cannot open the dose panel over the graph mid-shot. */
+    /* The ratio and timer stay readable but cannot open anything over the graph mid-shot. */
     if (in_shot) {
         lv_obj_remove_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(s_ui.timer_label, LV_OBJ_FLAG_CLICKABLE);
+        ui_splash_close(); /* a shot can start by itself while it is open */
     } else {
         lv_obj_add_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(s_ui.timer_label, LV_OBJ_FLAG_CLICKABLE);
     }
 
     snprintf(buf, sizeof buf, "%.1f s", brew_elapsed_ms(b, v->now_ms) / 1000.0);
