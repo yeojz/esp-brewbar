@@ -18,6 +18,7 @@ idf_component_register(
         ui.c
         ui_clock.c
         ui_history.c
+        ui_splash.c
         ui_wifi.c
         ui_widgets.c
     INCLUDE_DIRS .

@@ -1,4 +1,6 @@
-# esp32-coffee
+# esp-brewbar
+
+<img src="docs/images/splash.png" width="320" alt="BrewBar start-up screen">
 
 A touch screen brew monitor for espresso and pour-over. It reads your pressure gauge and scales over Bluetooth
 and shows pressure, weight, ratio and a live graph on one screen.

@@ -14,6 +14,7 @@
 #include "rtc.h"
 #include "rtc_regs.h"
 #include "ui_history.h"
+#include "ui_splash.h"
 #include "ui_wifi.h"
 #include "ui_widgets.h"
 
@@ -1177,6 +1178,7 @@ void ui_start(void)
     ui_history_build(scr);
     ui_wifi_build(scr);
     ui_clock_build(scr);
+    ui_splash_show();
 
     s_ui.ratio_panel = lv_obj_get_parent(s_ui.ratio_value);
     lv_obj_add_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);

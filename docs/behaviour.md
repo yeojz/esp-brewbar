@@ -16,6 +16,8 @@ How the board behaves, screen by screen. For setup, see the [README](../README.m
 
 ## Main screen
 
+A start-up screen shows for about two seconds after power-on; tap to skip it.
+
 The top bar, left to right:
 
 | Button | Action |

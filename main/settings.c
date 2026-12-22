@@ -5,6 +5,7 @@
 
 #include "nvs.h"
 
+/* Predates the project name; renaming it would lose the settings and shots on boards already in use. */
 #define NVS_NAMESPACE "coffee"
 #define NVS_KEY "config"
 #define CONFIG_VERSION 1u

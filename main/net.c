@@ -16,7 +16,7 @@
 
 static const char *TAG = "net";
 
-#define HOSTNAME "espresso"
+#define HOSTNAME "esp-brewbar"
 #define RETRY_MIN_MS 2000
 #define RETRY_MAX_MS 60000
 #define NTP_SERVER "pool.ntp.org"
