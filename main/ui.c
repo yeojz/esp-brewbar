@@ -1,0 +1,1187 @@
+#include "ui.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "app_state.h"
+#include "devices.h"
+#include "display.h"
+#include "lvgl.h"
+#include "ui_clock.h"
+#include "icons.h"
+#include "rtc.h"
+#include "rtc_regs.h"
+#include "ui_history.h"
+#include "ui_wifi.h"
+#include "ui_widgets.h"
+
+#define REFRESH_MS 100
+#define SAMPLE_MS 200
+#define CHART_POINTS 450 /* 90 s at one sample per 200 ms */
+#define PRESSURE_MAX_BAR 12
+#define WEIGHT_MIN_AXIS_G 60
+
+typedef struct {
+    lv_obj_t *ble_button;
+    lv_obj_t *ble_label;
+    lv_obj_t *timer_label;
+    lv_obj_t *reset_button;
+    lv_obj_t *power_button;
+    lv_obj_t *history_button;
+    lv_obj_t *ratio_panel;
+    /* Every button but Start/Stop: dimmed and disabled while a shot runs. */
+    lv_obj_t *shot_locked[10];
+    int shot_locked_count;
+    lv_obj_t *clock_value;
+    lv_obj_t *wifi_value;
+    lv_obj_t *tz_slider;
+    lv_obj_t *tz_value;
+    lv_obj_t *brightness_slider;
+    lv_obj_t *brightness_value;
+    lv_obj_t *rotation_slider;
+    lv_obj_t *rotation_value;
+    lv_obj_t *scale_label;
+    lv_obj_t *pressure_value;
+    lv_obj_t *pressure_caption;
+    lv_obj_t *line_axis_label;
+    lv_obj_t *setup_panel;
+    lv_obj_t *setup_scale_button[DEV_COUNT]; /* NULL for devices that are not scales */
+    lv_obj_t *setup_mode_button[2];
+    lv_obj_t *weight_value;
+    lv_obj_t *weight_caption;
+    lv_obj_t *ratio_value;
+    lv_obj_t *ratio_detail;
+    lv_obj_t *chart;
+    lv_chart_series_t *pressure_series;
+    lv_chart_series_t *weight_series;
+    lv_obj_t *weight_axis_label;
+    lv_obj_t *start_button;
+    /* Bottom row: the four everyday buttons, one wide Stop while brewing, Continue and Finish while paused. */
+    lv_obj_t *idle_row[4];
+    lv_obj_t *stop_button;
+    lv_obj_t *continue_button;
+    lv_obj_t *finish_button;
+    lv_obj_t *offset_slider;
+    lv_obj_t *offset_value;
+
+    lv_obj_t *devices_panel;
+    lv_obj_t *device_status[DEV_COUNT];
+    lv_obj_t *device_row[DEV_COUNT];
+    lv_obj_t *device_toggle[DEV_COUNT];
+    lv_obj_t *device_button_label[DEV_COUNT];
+    lv_obj_t *device_forget[DEV_COUNT];
+    lv_obj_t *scan_button;
+    lv_obj_t *scan_label;
+
+    lv_obj_t *settings_panel;
+
+    lv_obj_t *dose_panel;
+    lv_obj_t *dose_field;
+    lv_obj_t *keyboard;
+    brew_settings_t settings;
+
+    app_view_t view;
+    uint32_t chart_shot_id;
+    int32_t last_sample;
+    int32_t weight_axis_g;
+} ui_t;
+
+static ui_t s_ui;
+
+static uint32_t link_color(link_state_t state)
+{
+    switch (state) {
+    case LINK_READY:
+        return COLOR_READY;
+    case LINK_SEARCHING:
+    case LINK_CONNECTING:
+        return COLOR_BUSY;
+    default:
+        return COLOR_OFF;
+    }
+}
+
+static const char *link_text(link_state_t state)
+{
+    switch (state) {
+    case LINK_READY:
+        return "Connected";
+    case LINK_SEARCHING:
+        return "Looking for it, turn it on";
+    case LINK_CONNECTING:
+        return "Connecting";
+    default:
+        return "Not connected";
+    }
+}
+
+/* Events */
+
+static void sync_settings_controls(void);
+static void sync_display_controls(void);
+static void show_time_zone(int32_t quarters);
+static void build_offset_setting(lv_obj_t *overlay);
+static void show_offset(int32_t tenths);
+
+static void on_open_devices(lv_event_t *e)
+{
+    app_discover();
+    lv_obj_remove_flag(s_ui.devices_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_scan(lv_event_t *e)
+{
+    app_discover();
+}
+
+static void on_close_devices(lv_event_t *e)
+{
+    lv_obj_add_flag(s_ui.devices_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_open_settings(lv_event_t *e)
+{
+    s_ui.settings = s_ui.view.brew.cfg;
+    sync_settings_controls();
+    lv_obj_remove_flag(s_ui.settings_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_close_settings(lv_event_t *e)
+{
+    app_save_settings();
+    lv_obj_add_flag(s_ui.settings_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void refresh_setup(const app_view_t *v);
+
+static void on_toggle_scale(lv_event_t *e)
+{
+    refresh_setup(&s_ui.view);
+    lv_obj_remove_flag(s_ui.setup_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_ui.setup_panel);
+}
+
+static void on_dose(lv_event_t *e)
+{
+    app_register_dose();
+}
+
+static void on_tare(lv_event_t *e)
+{
+    app_tare();
+}
+
+static void on_continue(lv_event_t *e)
+{
+    app_continue();
+}
+
+static void on_finish(lv_event_t *e)
+{
+    app_finish();
+}
+
+static void on_start_stop(lv_event_t *e)
+{
+    app_start_stop();
+}
+
+static void on_reset(lv_event_t *e)
+{
+    app_reset();
+}
+
+static void lock_during_shot(lv_obj_t *obj)
+{
+    s_ui.shot_locked[s_ui.shot_locked_count++] = obj;
+}
+
+static void on_history(lv_event_t *e)
+{
+    ui_history_open();
+}
+
+static void on_power(lv_event_t *e)
+{
+    app_set_standby(true);
+}
+
+static void on_set_clock(lv_event_t *e)
+{
+    ui_clock_open_time_setter();
+}
+
+static void on_device_toggle(lv_event_t *e)
+{
+    device_id_t dev = (device_id_t)(intptr_t)lv_event_get_user_data(e);
+    if (s_ui.view.link[dev] == LINK_OFF) {
+        app_connect(dev);
+    } else {
+        app_disconnect(dev);
+    }
+}
+
+static void on_forget_confirmed(lv_event_t *e)
+{
+    device_id_t dev = (device_id_t)(intptr_t)lv_event_get_user_data(e);
+    if (app_forget(dev)) {
+        return;
+    }
+    if (device_can_forget_pairing(dev)) {
+        lv_obj_t *box = show_dialog("Only this board forgot it",
+                                    "The scale was not connected, so it may still be paired with this board "
+                                    "and refuse your phone. Connect it here and forget it again, or clear "
+                                    "the pairing on the scale.");
+        add_dialog_button(box, "OK", COLOR_BUTTON, NULL, NULL);
+    }
+}
+
+static void on_device_forget(lv_event_t *e)
+{
+    device_id_t dev = (device_id_t)(intptr_t)lv_event_get_user_data(e);
+    char text[200];
+    bool releases_device = device_can_forget_pairing(dev);
+    snprintf(text, sizeof text, "%s%s", "This board stops connecting to it until you connect it again.",
+             releases_device ? " If it is connected, the scale also forgets this board and restarts, so your "
+                               "phone can pair with it."
+                             : "");
+    char title[48];
+    snprintf(title, sizeof title, "Forget %s?", device_desc(dev)->label);
+    lv_obj_t *box = show_dialog(title, text);
+    add_dialog_button(box, "Cancel", COLOR_BUTTON, NULL, NULL);
+    add_dialog_button(box, "Forget", COLOR_STOP, on_forget_confirmed, (void *)(intptr_t)dev);
+}
+
+/* Main screen */
+
+static void build_top_bar(lv_obj_t *scr)
+{
+    s_ui.ble_button = make_button(scr, 100, 48, "", on_open_devices, NULL, &s_ui.ble_label);
+    lv_obj_set_pos(s_ui.ble_button, 8, 8);
+
+    s_ui.timer_label = make_label(scr, &lv_font_montserrat_28, COLOR_TEXT, "0.0 s");
+    lv_obj_align(s_ui.timer_label, LV_ALIGN_TOP_MID, 0, 16);
+
+    s_ui.history_button = make_button(scr, 48, 48, LV_SYMBOL_LIST, on_history, NULL, NULL);
+    lv_obj_set_pos(s_ui.history_button, 116, 8);
+
+    s_ui.power_button = make_button(scr, 48, 48, "", on_power, NULL, NULL);
+    lv_obj_t *moon = lv_image_create(s_ui.power_button);
+    lv_image_set_src(moon, &icon_moon);
+    lv_obj_set_style_image_recolor(moon, lv_color_hex(COLOR_STANDBY), 0);
+    lv_obj_set_style_image_recolor_opa(moon, LV_OPA_COVER, 0);
+    lv_obj_center(moon);
+    lv_obj_set_pos(s_ui.power_button, 312, 8);
+
+    s_ui.reset_button = make_button(scr, 48, 48, LV_SYMBOL_REFRESH, on_reset, NULL, NULL);
+    lv_obj_set_pos(s_ui.reset_button, 368, 8);
+
+    lv_obj_t *settings = make_button(scr, 48, 48, LV_SYMBOL_SETTINGS, on_open_settings, NULL, NULL);
+    lock_during_shot(s_ui.ble_button);
+    lock_during_shot(s_ui.history_button);
+    lock_during_shot(s_ui.power_button);
+    lock_during_shot(s_ui.reset_button);
+    lock_during_shot(settings);
+    lv_obj_set_pos(settings, 424, 8);
+}
+
+static lv_obj_t *build_readout(lv_obj_t *scr, int32_t x, const char *caption, uint32_t color,
+                               const lv_font_t *value_font, lv_obj_t **caption_out)
+{
+    lv_obj_t *panel = make_panel(scr, x, 64, 150, 124);
+    lv_obj_t *cap = make_label(panel, &lv_font_montserrat_16, COLOR_MUTED, caption);
+    lv_obj_align(cap, LV_ALIGN_TOP_LEFT, 0, 0);
+    if (caption_out) {
+        *caption_out = cap;
+    }
+    lv_obj_t *value = make_label(panel, value_font, color, "--");
+    lv_obj_align(value, LV_ALIGN_LEFT_MID, 0, 8);
+    return value;
+}
+
+static void build_readouts(lv_obj_t *scr)
+{
+    s_ui.pressure_value =
+        build_readout(scr, 8, "Pressure, bar", COLOR_PRESSURE, &lv_font_montserrat_48, &s_ui.pressure_caption);
+    s_ui.weight_value =
+        build_readout(scr, 165, "Weight, g", COLOR_WEIGHT, &lv_font_montserrat_48, &s_ui.weight_caption);
+
+    lv_obj_t *ratio_caption = NULL;
+    s_ui.ratio_value = build_readout(scr, 322, "Ratio", COLOR_TEXT, &lv_font_montserrat_28, &ratio_caption);
+    lv_obj_align(s_ui.ratio_value, LV_ALIGN_TOP_LEFT, 0, 26);
+    lv_obj_t *panel = lv_obj_get_parent(s_ui.ratio_value);
+    s_ui.ratio_detail = make_label(panel, &lv_font_montserrat_16, COLOR_MUTED, "Dose --\nOut --");
+    lv_obj_align(s_ui.ratio_detail, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+}
+
+static void build_chart(lv_obj_t *scr)
+{
+    lv_obj_t *panel = make_panel(scr, 8, 196, 464, 206);
+
+    lv_obj_t *chart = lv_chart_create(panel);
+    lv_obj_set_size(chart, 448, 166);
+    lv_obj_align(chart, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_chart_set_type(chart, LV_CHART_TYPE_LINE);
+    lv_chart_set_point_count(chart, CHART_POINTS);
+    lv_chart_set_update_mode(chart, LV_CHART_UPDATE_MODE_CIRCULAR);
+    lv_chart_set_axis_range(chart, LV_CHART_AXIS_PRIMARY_Y, 0, PRESSURE_MAX_BAR * 10);
+    lv_chart_set_axis_range(chart, LV_CHART_AXIS_SECONDARY_Y, 0, WEIGHT_MIN_AXIS_G * 10);
+    lv_chart_set_div_line_count(chart, 4, 6);
+    lv_obj_set_style_bg_opa(chart, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(chart, 0, 0);
+    lv_obj_set_style_line_color(chart, lv_color_hex(0x30353b), LV_PART_MAIN);
+    lv_obj_set_style_size(chart, 0, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_line_width(chart, 3, LV_PART_ITEMS);
+
+    s_ui.pressure_series = lv_chart_add_series(chart, lv_color_hex(COLOR_PRESSURE), LV_CHART_AXIS_PRIMARY_Y);
+    s_ui.weight_series = lv_chart_add_series(chart, lv_color_hex(COLOR_WEIGHT), LV_CHART_AXIS_SECONDARY_Y);
+    lv_chart_set_all_values(chart, s_ui.pressure_series, LV_CHART_POINT_NONE);
+    lv_chart_set_all_values(chart, s_ui.weight_series, LV_CHART_POINT_NONE);
+    s_ui.chart = chart;
+
+    s_ui.line_axis_label = make_label(panel, &lv_font_montserrat_16, COLOR_PRESSURE, "12 bar");
+    lv_obj_align(s_ui.line_axis_label, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_t *span = make_label(panel, &lv_font_montserrat_16, COLOR_MUTED, "90 s");
+    lv_obj_align(span, LV_ALIGN_TOP_MID, 0, 0);
+    s_ui.weight_axis_label = make_label(panel, &lv_font_montserrat_16, COLOR_WEIGHT, "60 g");
+    lv_obj_align(s_ui.weight_axis_label, LV_ALIGN_TOP_RIGHT, 0, 0);
+
+    s_ui.weight_axis_g = WEIGHT_MIN_AXIS_G;
+    s_ui.last_sample = -1;
+}
+
+static void build_actions(lv_obj_t *scr)
+{
+    static const char *const labels[] = {"", "Dose", "Tare", "Start"};
+    static lv_event_cb_t const callbacks[] = {on_toggle_scale, on_dose, on_tare, on_start_stop};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *label = NULL;
+        lv_obj_t *btn = make_button(scr, 110, 62, labels[i], callbacks[i], NULL, &label);
+        lv_obj_set_pos(btn, 8 + i * 118, 410);
+        s_ui.idle_row[i] = btn;
+        if (i == 0) {
+            s_ui.scale_label = label;
+        } else if (i == 3) {
+            s_ui.start_button = btn;
+            lv_obj_set_style_bg_color(btn, lv_color_hex(COLOR_START), 0);
+        }
+    }
+    s_ui.stop_button = make_button(scr, 464, 62, "Stop", on_start_stop, NULL, NULL);
+    lv_obj_set_pos(s_ui.stop_button, 8, 410);
+    lv_obj_set_style_bg_color(s_ui.stop_button, lv_color_hex(COLOR_STOP), 0);
+    lv_obj_add_flag(s_ui.stop_button, LV_OBJ_FLAG_HIDDEN);
+
+    s_ui.continue_button = make_button(scr, 228, 62, "Continue", on_continue, NULL, NULL);
+    lv_obj_set_pos(s_ui.continue_button, 8, 410);
+    lv_obj_set_style_bg_color(s_ui.continue_button, lv_color_hex(COLOR_START), 0);
+    lv_obj_add_flag(s_ui.continue_button, LV_OBJ_FLAG_HIDDEN);
+
+    s_ui.finish_button = make_button(scr, 228, 62, "Finish", on_finish, NULL, NULL);
+    lv_obj_set_pos(s_ui.finish_button, 244, 410);
+    lv_obj_add_flag(s_ui.finish_button, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void show_if(lv_obj_t *obj, bool visible)
+{
+    if (visible) {
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Overlays */
+
+static void build_devices_panel(lv_obj_t *scr)
+{
+    lv_obj_t *overlay = make_overlay(scr, "Devices", on_close_devices);
+    lv_obj_t *header = lv_obj_get_child(overlay, 0);
+    s_ui.scan_button = make_button(header, 140, 48, "Scan", on_scan, NULL, &s_ui.scan_label);
+    lv_obj_align(s_ui.scan_button, LV_ALIGN_RIGHT_MID, -110, 0);
+    for (int d = 0; d < DEV_COUNT; d++) {
+        lv_obj_t *row = lv_obj_create(overlay);
+        s_ui.device_row[d] = row;
+        lv_obj_set_size(row, LV_PCT(100), 104);
+        lv_obj_set_style_bg_color(row, lv_color_hex(COLOR_PANEL), 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_radius(row, 12, 0);
+        lv_obj_set_style_pad_all(row, 12, 0);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+        /* Text stays left of the two buttons (140 + 52 wide, 10 apart) so it never runs under them. */
+        lv_obj_t *name = make_label(row, &lv_font_montserrat_20, COLOR_TEXT, device_desc(d)->label);
+        lv_obj_set_width(name, 220);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 0, 0);
+        s_ui.device_status[d] = make_label(row, &lv_font_montserrat_16, COLOR_MUTED, "");
+        lv_obj_set_width(s_ui.device_status[d], 220);
+        lv_label_set_long_mode(s_ui.device_status[d], LV_LABEL_LONG_WRAP);
+        lv_obj_align(s_ui.device_status[d], LV_ALIGN_TOP_LEFT, 0, 30);
+
+        lv_obj_t *toggle = make_button(row, 140, 52, "Connect", on_device_toggle, (void *)(intptr_t)d,
+                                       &s_ui.device_button_label[d]);
+        lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, 0, 0);
+        s_ui.device_toggle[d] = toggle;
+        lv_obj_t *forget =
+            make_button(row, 52, 52, LV_SYMBOL_TRASH, on_device_forget, (void *)(intptr_t)d, NULL);
+        lv_obj_align(forget, LV_ALIGN_RIGHT_MID, -150, 0);
+        s_ui.device_forget[d] = forget;
+    }
+    lv_obj_t *hint = make_label(overlay, &lv_font_montserrat_16, COLOR_MUTED,
+                                "Wake a device and tap Scan. Devices you have connected before reconnect "
+                                "on their own. The bin icon forgets a device so you can pair a different one.");
+    lv_obj_set_width(hint, LV_PCT(100));
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    s_ui.devices_panel = overlay;
+}
+
+typedef enum {
+    SET_AUTO_START,
+    SET_START_BAR,
+    SET_START_HOLD,
+    SET_TARE_ON_START,
+    SET_AUTO_STOP,
+    SET_STOP_BAR,
+    SET_STOP_HOLD,
+} setting_id_t;
+
+typedef struct {
+    setting_id_t id;
+    const char *title;
+    bool is_switch;
+    int32_t min;
+    int32_t max;
+    lv_obj_t *value_label;
+    lv_obj_t *control;
+} setting_row_t;
+
+static setting_row_t s_rows[] = {
+    {SET_AUTO_START, "Start shot when pressure rises", true, 0, 0, NULL, NULL},
+    {SET_START_BAR, "Start pressure", false, 2, 30, NULL, NULL},
+    {SET_START_HOLD, "Pressure must hold for", false, 1, 20, NULL, NULL},
+    {SET_TARE_ON_START, "Tare scale when shot starts", true, 0, 0, NULL, NULL},
+    {SET_AUTO_STOP, "Stop shot when pressure drops", true, 0, 0, NULL, NULL},
+    {SET_STOP_BAR, "Stop pressure", false, 1, 10, NULL, NULL},
+    {SET_STOP_HOLD, "Pressure must stay low for", false, 5, 50, NULL, NULL},
+};
+
+static int32_t setting_get(const brew_settings_t *s, setting_id_t id)
+{
+    switch (id) {
+    case SET_AUTO_START:
+        return s->auto_start;
+    case SET_START_BAR:
+        return (int32_t)lroundf(s->start_bar * 10);
+    case SET_START_HOLD:
+        return (int32_t)(s->start_hold_ms / 100);
+    case SET_TARE_ON_START:
+        return s->tare_on_start;
+    case SET_AUTO_STOP:
+        return s->auto_stop;
+    case SET_STOP_BAR:
+        return (int32_t)lroundf(s->stop_bar * 10);
+    case SET_STOP_HOLD:
+        return (int32_t)(s->stop_hold_ms / 100);
+    }
+    return 0;
+}
+
+static void setting_set(brew_settings_t *s, setting_id_t id, int32_t v)
+{
+    switch (id) {
+    case SET_AUTO_START:
+        s->auto_start = v != 0;
+        break;
+    case SET_START_BAR:
+        s->start_bar = v / 10.0f;
+        break;
+    case SET_START_HOLD:
+        s->start_hold_ms = (uint32_t)v * 100;
+        break;
+    case SET_TARE_ON_START:
+        s->tare_on_start = v != 0;
+        break;
+    case SET_AUTO_STOP:
+        s->auto_stop = v != 0;
+        break;
+    case SET_STOP_BAR:
+        s->stop_bar = v / 10.0f;
+        break;
+    case SET_STOP_HOLD:
+        s->stop_hold_ms = (uint32_t)v * 100;
+        break;
+    }
+}
+
+static void format_setting(char *buf, size_t cap, setting_id_t id, int32_t v)
+{
+    switch (id) {
+    case SET_START_BAR:
+    case SET_STOP_BAR:
+        snprintf(buf, cap, "%.1f bar", v / 10.0);
+        break;
+    case SET_START_HOLD:
+    case SET_STOP_HOLD:
+        snprintf(buf, cap, "%.1f s", v / 10.0);
+        break;
+    default:
+        buf[0] = '\0';
+        break;
+    }
+}
+
+static void sync_settings_controls(void)
+{
+    char buf[24];
+    for (size_t i = 0; i < sizeof s_rows / sizeof s_rows[0]; i++) {
+        setting_row_t *row = &s_rows[i];
+        int32_t v = setting_get(&s_ui.settings, row->id);
+        if (row->is_switch) {
+            lv_obj_set_state(row->control, LV_STATE_CHECKED, v != 0);
+        } else {
+            lv_slider_set_value(row->control, v, LV_ANIM_OFF);
+            format_setting(buf, sizeof buf, row->id, v);
+            lv_label_set_text(row->value_label, buf);
+        }
+    }
+    sync_display_controls();
+}
+
+static void on_setting_changed(lv_event_t *e)
+{
+    setting_row_t *row = lv_event_get_user_data(e);
+    int32_t v = row->is_switch ? lv_obj_has_state(row->control, LV_STATE_CHECKED)
+                               : lv_slider_get_value(row->control);
+    setting_set(&s_ui.settings, row->id, v);
+    app_update_brew_settings(&s_ui.settings);
+    if (!row->is_switch) {
+        char buf[24];
+        format_setting(buf, sizeof buf, row->id, v);
+        lv_label_set_text(row->value_label, buf);
+    }
+}
+
+static void show_brightness(int32_t pct)
+{
+    char buf[8];
+    snprintf(buf, sizeof buf, "%d%%", (int)pct);
+    lv_label_set_text(s_ui.brightness_value, buf);
+}
+
+static void on_brightness_changed(lv_event_t *e)
+{
+    int32_t pct = lv_slider_get_value(s_ui.brightness_slider) * 10;
+    display_set_brightness((uint8_t)pct);
+    show_brightness(pct);
+}
+
+static void on_brightness_released(lv_event_t *e)
+{
+    display_save();
+}
+
+static void show_rotation(int32_t quarter_turns)
+{
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d degrees", (int)quarter_turns * 90);
+    lv_label_set_text(s_ui.rotation_value, buf);
+}
+
+static void on_rotation_changed(lv_event_t *e)
+{
+    show_rotation(lv_slider_get_value(s_ui.rotation_slider));
+}
+
+/* Rotates only on release: turning the screen mid-drag would move the slider out from under the finger. */
+static void on_rotation_released(lv_event_t *e)
+{
+    int32_t quarter_turns = lv_slider_get_value(s_ui.rotation_slider);
+    if (quarter_turns != display_rotation()) {
+        display_set_rotation((uint8_t)quarter_turns);
+        display_save();
+    }
+}
+
+static void sync_display_controls(void)
+{
+    lv_slider_set_value(s_ui.brightness_slider, display_brightness_pct() / 10, LV_ANIM_OFF);
+    show_brightness(display_brightness_pct());
+    int32_t offset_tenths = (int32_t)lroundf(app_pressure_offset() * 10);
+    lv_slider_set_value(s_ui.offset_slider, offset_tenths, LV_ANIM_OFF);
+    show_offset(offset_tenths);
+    lv_slider_set_value(s_ui.tz_slider, rtc_utc_offset_min() / 15, LV_ANIM_OFF);
+    show_time_zone(rtc_utc_offset_min() / 15);
+    lv_slider_set_value(s_ui.rotation_slider, display_rotation(), LV_ANIM_OFF);
+    show_rotation(display_rotation());
+}
+
+static lv_obj_t *make_settings_box(lv_obj_t *parent, int32_t height)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_set_size(box, LV_PCT(100), height);
+    lv_obj_set_style_bg_color(box, lv_color_hex(COLOR_PANEL), 0);
+    lv_obj_set_style_border_width(box, 0, 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    return box;
+}
+
+static void on_set_wifi(lv_event_t *e)
+{
+    ui_wifi_open();
+}
+
+/* The time zone slider moves in quarter hours. */
+static void show_time_zone(int32_t quarters)
+{
+    char buf[16];
+    tz_describe((int)quarters * 15, buf, sizeof buf);
+    lv_label_set_text(s_ui.tz_value, buf);
+}
+
+static void on_tz_changed(lv_event_t *e)
+{
+    show_time_zone(lv_slider_get_value(s_ui.tz_slider));
+}
+
+static void on_tz_released(lv_event_t *e)
+{
+    rtc_set_utc_offset_min((int)lv_slider_get_value(s_ui.tz_slider) * 15);
+}
+
+/* Pressure offset, in tenths of a bar on the slider. */
+static void show_offset(int32_t tenths)
+{
+    char buf[16];
+    snprintf(buf, sizeof buf, "%+.1f bar", tenths / 10.0);
+    lv_label_set_text(s_ui.offset_value, buf);
+}
+
+static void on_offset_changed(lv_event_t *e)
+{
+    show_offset(lv_slider_get_value(s_ui.offset_slider));
+}
+
+static void on_offset_released(lv_event_t *e)
+{
+    app_set_pressure_offset(lv_slider_get_value(s_ui.offset_slider) / 10.0f);
+}
+
+static void build_offset_setting(lv_obj_t *overlay)
+{
+    lv_obj_t *box = make_settings_box(overlay, 84);
+    lv_obj_t *title = make_label(box, &lv_font_montserrat_16, COLOR_TEXT, "Pressure offset");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_ui.offset_value = make_label(box, &lv_font_montserrat_16, COLOR_WEIGHT, "");
+    lv_obj_align(s_ui.offset_value, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_ui.offset_slider = lv_slider_create(box);
+    int32_t max_tenths = (int32_t)lroundf(BREW_PRESSURE_OFFSET_MAX_BAR * 10);
+    lv_slider_set_range(s_ui.offset_slider, -max_tenths, max_tenths);
+    lv_obj_set_width(s_ui.offset_slider, LV_PCT(94));
+    lv_obj_align(s_ui.offset_slider, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_add_event_cb(s_ui.offset_slider, on_offset_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_ui.offset_slider, on_offset_released, LV_EVENT_RELEASED, NULL);
+}
+
+static void build_time_settings(lv_obj_t *overlay)
+{
+    lv_obj_t *box = make_settings_box(overlay, 72);
+    lv_obj_t *title = make_label(box, &lv_font_montserrat_16, COLOR_TEXT, "Wi-Fi (sets the clock)");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_ui.wifi_value = make_label(box, &lv_font_montserrat_16, COLOR_WEIGHT, "");
+    lv_obj_set_width(s_ui.wifi_value, 300);
+    lv_label_set_long_mode(s_ui.wifi_value, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_ui.wifi_value, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *set_wifi = make_button(box, 100, 48, "Set", on_set_wifi, NULL, NULL);
+    lv_obj_align(set_wifi, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    box = make_settings_box(overlay, 84);
+    title = make_label(box, &lv_font_montserrat_16, COLOR_TEXT, "Time zone");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_ui.tz_value = make_label(box, &lv_font_montserrat_16, COLOR_WEIGHT, "");
+    lv_obj_align(s_ui.tz_value, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_ui.tz_slider = lv_slider_create(box);
+    lv_slider_set_range(s_ui.tz_slider, TZ_MIN_OFFSET_MIN / 15, TZ_MAX_OFFSET_MIN / 15);
+    lv_obj_set_width(s_ui.tz_slider, LV_PCT(94));
+    lv_obj_align(s_ui.tz_slider, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_add_event_cb(s_ui.tz_slider, on_tz_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_ui.tz_slider, on_tz_released, LV_EVENT_RELEASED, NULL);
+}
+
+static void build_display_settings(lv_obj_t *overlay)
+{
+    lv_obj_t *box = make_settings_box(overlay, 84);
+    lv_obj_t *title = make_label(box, &lv_font_montserrat_16, COLOR_TEXT, "Screen brightness");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_ui.brightness_value = make_label(box, &lv_font_montserrat_16, COLOR_WEIGHT, "");
+    lv_obj_align(s_ui.brightness_value, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_ui.brightness_slider = lv_slider_create(box);
+    lv_slider_set_range(s_ui.brightness_slider, DISPLAY_MIN_BRIGHTNESS_PCT / 10, 10);
+    lv_obj_set_width(s_ui.brightness_slider, LV_PCT(94));
+    lv_obj_align(s_ui.brightness_slider, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_add_event_cb(s_ui.brightness_slider, on_brightness_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_ui.brightness_slider, on_brightness_released, LV_EVENT_RELEASED, NULL);
+
+    box = make_settings_box(overlay, 84);
+    title = make_label(box, &lv_font_montserrat_16, COLOR_TEXT, "Screen rotation");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_ui.rotation_value = make_label(box, &lv_font_montserrat_16, COLOR_WEIGHT, "");
+    lv_obj_align(s_ui.rotation_value, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_ui.rotation_slider = lv_slider_create(box);
+    lv_slider_set_range(s_ui.rotation_slider, 0, 3);
+    lv_obj_set_width(s_ui.rotation_slider, LV_PCT(94));
+    lv_obj_align(s_ui.rotation_slider, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_add_event_cb(s_ui.rotation_slider, on_rotation_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_ui.rotation_slider, on_rotation_released, LV_EVENT_RELEASED, NULL);
+}
+
+static void build_settings_panel(lv_obj_t *scr)
+{
+    lv_obj_t *overlay = make_overlay(scr, "Settings", on_close_settings);
+    for (size_t i = 0; i < sizeof s_rows / sizeof s_rows[0]; i++) {
+        setting_row_t *row = &s_rows[i];
+        lv_obj_t *box = lv_obj_create(overlay);
+        lv_obj_set_size(box, LV_PCT(100), row->is_switch ? 60 : 84);
+        lv_obj_set_style_bg_color(box, lv_color_hex(COLOR_PANEL), 0);
+        lv_obj_set_style_border_width(box, 0, 0);
+        lv_obj_set_style_radius(box, 12, 0);
+        lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *title = make_label(box, &lv_font_montserrat_16, COLOR_TEXT, row->title);
+        lv_obj_align(title, row->is_switch ? LV_ALIGN_LEFT_MID : LV_ALIGN_TOP_LEFT, 0, 0);
+
+        if (row->is_switch) {
+            row->control = lv_switch_create(box);
+            lv_obj_set_size(row->control, 64, 34);
+            lv_obj_align(row->control, LV_ALIGN_RIGHT_MID, 0, 0);
+        } else {
+            row->value_label = make_label(box, &lv_font_montserrat_16, COLOR_WEIGHT, "");
+            lv_obj_align(row->value_label, LV_ALIGN_TOP_RIGHT, 0, 0);
+            row->control = lv_slider_create(box);
+            lv_slider_set_range(row->control, row->min, row->max);
+            lv_obj_set_width(row->control, LV_PCT(94));
+            lv_obj_align(row->control, LV_ALIGN_BOTTOM_MID, 0, -6);
+        }
+        lv_obj_add_event_cb(row->control, on_setting_changed, LV_EVENT_VALUE_CHANGED, row);
+    }
+
+    build_offset_setting(overlay);
+
+    lv_obj_t *clock_box = lv_obj_create(overlay);
+    lv_obj_set_size(clock_box, LV_PCT(100), 72);
+    lv_obj_set_style_bg_color(clock_box, lv_color_hex(COLOR_PANEL), 0);
+    lv_obj_set_style_border_width(clock_box, 0, 0);
+    lv_obj_set_style_radius(clock_box, 12, 0);
+    lv_obj_clear_flag(clock_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *clock_title = make_label(clock_box, &lv_font_montserrat_16, COLOR_TEXT, "Clock");
+    lv_obj_align(clock_title, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_ui.clock_value = make_label(clock_box, &lv_font_montserrat_16, COLOR_WEIGHT, "");
+    lv_obj_align(s_ui.clock_value, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *set_clock = make_button(clock_box, 100, 48, "Set", on_set_clock, NULL, NULL);
+    lv_obj_align(set_clock, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    build_time_settings(overlay);
+    build_display_settings(overlay);
+    s_ui.settings_panel = overlay;
+}
+
+/* Brew setup: which scale and which mode */
+
+static void on_close_setup(lv_event_t *e)
+{
+    lv_obj_add_flag(s_ui.setup_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_pick_scale(lv_event_t *e)
+{
+    app_select_brew_scale((device_id_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void on_pick_mode(lv_event_t *e)
+{
+    app_set_mode((brew_mode_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void style_choice(lv_obj_t *button, bool chosen, bool available)
+{
+    lv_obj_set_style_bg_color(button, lv_color_hex(chosen ? COLOR_WEIGHT : COLOR_BUTTON), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(button, 0), lv_color_hex(chosen ? COLOR_BG : COLOR_TEXT), 0);
+    lv_obj_set_state(button, LV_STATE_DISABLED, !available);
+    lv_obj_set_style_opa(button, available ? LV_OPA_COVER : LV_OPA_40, 0);
+}
+
+static void refresh_setup(const app_view_t *v)
+{
+    const brew_t *b = &v->brew;
+    for (int d = 0; d < DEV_COUNT; d++) {
+        if (s_ui.setup_scale_button[d]) {
+            /* Only a connected scale can be picked; the chosen one stays lit even while it is away. */
+            style_choice(s_ui.setup_scale_button[d], d == (int)b->brew_scale,
+                         b->connected[d] || d == (int)b->brew_scale);
+        }
+    }
+    for (int m = 0; m < 2; m++) {
+        style_choice(s_ui.setup_mode_button[m], (int)b->mode == m, true);
+    }
+}
+
+static lv_obj_t *make_choice_row(lv_obj_t *overlay, const char *title)
+{
+    lv_obj_t *caption = make_label(overlay, &lv_font_montserrat_20, COLOR_MUTED, title);
+    (void)caption;
+    lv_obj_t *row = lv_obj_create(overlay);
+    lv_obj_set_size(row, LV_PCT(100), 72);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    return row;
+}
+
+static void build_setup_panel(lv_obj_t *scr)
+{
+    lv_obj_t *overlay = make_overlay(scr, "Brew setup", on_close_setup);
+    lv_obj_t *row = make_choice_row(overlay, "Brew scale");
+    for (int d = 0; d < DEV_COUNT; d++) {
+        if (!device_desc(d)->is_scale) {
+            continue;
+        }
+        lv_obj_t *button = make_button(row, 140, 68, device_desc(d)->label, on_pick_scale, (void *)(intptr_t)d, NULL);
+        lv_label_set_long_mode(lv_obj_get_child(button, 0), LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(lv_obj_get_child(button, 0), 124);
+        lv_obj_set_style_text_align(lv_obj_get_child(button, 0), LV_TEXT_ALIGN_CENTER, 0);
+        s_ui.setup_scale_button[d] = button;
+    }
+    row = make_choice_row(overlay, "Mode");
+    static const char *const modes[2] = {"Espresso", "Pour-over"};
+    for (int m = 0; m < 2; m++) {
+        s_ui.setup_mode_button[m] = make_button(row, 140, 68, modes[m], on_pick_mode, (void *)(intptr_t)m, NULL);
+    }
+    lv_obj_t *note = make_label(overlay, &lv_font_montserrat_16, COLOR_MUTED,
+                                "Pour-over shows flow in g/s instead of pressure, and never starts or stops "
+                                "by itself: use Start and Stop.");
+    lv_obj_set_width(note, LV_PCT(100));
+    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+    s_ui.setup_panel = overlay;
+}
+
+/* Dose entry */
+
+static void fill_dose_field(bool has, float grams)
+{
+    char buf[16] = "";
+    if (has) {
+        snprintf(buf, sizeof buf, "%.1f", grams);
+    }
+    lv_textarea_set_text(s_ui.dose_field, buf);
+}
+
+static void apply_dose(void)
+{
+    const char *text = lv_textarea_get_text(s_ui.dose_field);
+    char *end = NULL;
+    float grams = strtof(text, &end);
+    bool has = end != text && grams > 0;
+    app_set_dose(has, has ? grams : 0);
+}
+
+static void on_open_dose(lv_event_t *e)
+{
+    const brew_t *b = &s_ui.view.brew;
+    fill_dose_field(b->has_dose, b->dose_g);
+    lv_obj_add_state(s_ui.dose_field, LV_STATE_FOCUSED);
+    lv_obj_remove_flag(s_ui.dose_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_close_dose(lv_event_t *e)
+{
+    apply_dose();
+    lv_obj_add_flag(s_ui.dose_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_dose_from_scale(lv_event_t *e)
+{
+    const brew_t *b = &s_ui.view.brew;
+    device_id_t source = brew_dose_source(b);
+    if (b->connected[source]) {
+        fill_dose_field(true, b->weight_g[source]);
+    }
+}
+
+static void on_keyboard_ready(lv_event_t *e)
+{
+    on_close_dose(e);
+}
+
+static void build_dose_panel(lv_obj_t *scr)
+{
+    lv_obj_t *overlay = make_overlay(scr, "Dose", on_close_dose);
+    lv_obj_clear_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *row = lv_obj_create(overlay);
+    lv_obj_set_size(row, LV_PCT(100), 64);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = make_label(row, &lv_font_montserrat_20, COLOR_TEXT, "Dose, g");
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, 0, 0);
+
+    lv_obj_t *field = lv_textarea_create(row);
+    lv_obj_set_size(field, 130, 56);
+    lv_obj_align(field, LV_ALIGN_LEFT_MID, 100, 0);
+    lv_textarea_set_one_line(field, true);
+    lv_textarea_set_accepted_chars(field, "0123456789.");
+    lv_textarea_set_max_length(field, 5);
+    lv_textarea_set_placeholder_text(field, "--");
+    lv_obj_set_style_text_font(field, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_bg_color(field, lv_color_hex(COLOR_PANEL), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(COLOR_TEXT), 0);
+    lv_obj_set_style_border_color(field, lv_color_hex(COLOR_WEIGHT), LV_STATE_FOCUSED);
+    s_ui.dose_field = field;
+
+    lv_obj_t *from_scale = make_button(row, 180, 56, "From scale", on_dose_from_scale, NULL, NULL);
+    lv_obj_align(from_scale, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    lv_obj_t *keyboard = lv_keyboard_create(overlay);
+    lv_keyboard_set_mode(keyboard, LV_KEYBOARD_MODE_NUMBER);
+    lv_obj_set_size(keyboard, LV_PCT(100), 220);
+    lv_obj_set_style_text_font(keyboard, &lv_font_montserrat_20, LV_PART_ITEMS);
+    lv_keyboard_set_textarea(keyboard, field);
+    lv_obj_add_event_cb(keyboard, on_keyboard_ready, LV_EVENT_READY, NULL);
+    s_ui.keyboard = keyboard;
+    s_ui.dose_panel = overlay;
+}
+
+/* Refresh */
+
+static void reset_chart(void)
+{
+    lv_chart_set_all_values(s_ui.chart, s_ui.pressure_series, LV_CHART_POINT_NONE);
+    lv_chart_set_all_values(s_ui.chart, s_ui.weight_series, LV_CHART_POINT_NONE);
+    s_ui.weight_axis_g = WEIGHT_MIN_AXIS_G;
+    lv_chart_set_axis_range(s_ui.chart, LV_CHART_AXIS_SECONDARY_Y, 0, WEIGHT_MIN_AXIS_G * 10);
+    lv_label_set_text(s_ui.weight_axis_label, "60 g");
+    s_ui.last_sample = -1;
+}
+
+static void record_samples(const app_view_t *v)
+{
+    const brew_t *b = &v->brew;
+    if (b->shot_id != s_ui.chart_shot_id) {
+        s_ui.chart_shot_id = b->shot_id;
+        reset_chart();
+    }
+    if (b->shot != SHOT_RUNNING) {
+        return;
+    }
+    int32_t index = (int32_t)(brew_elapsed_ms(b, v->now_ms) / SAMPLE_MS);
+    if (index >= CHART_POINTS) {
+        return;
+    }
+    float weight = b->weight_g[b->brew_scale];
+    /* The orange line is pressure for espresso and flow for pour-over, both on a 0 to 12 scale. */
+    float line = b->mode == BREW_MODE_POUR_OVER ? brew_flow_g_s(b, v->now_ms) : b->pressure_bar;
+    int32_t pressure_point = (int32_t)lroundf(line * 10);
+    int32_t weight_point = (int32_t)lroundf(weight * 10);
+    for (int32_t i = s_ui.last_sample + 1; i <= index; i++) {
+        lv_chart_set_series_value_by_id(s_ui.chart, s_ui.pressure_series, i, pressure_point);
+        lv_chart_set_series_value_by_id(s_ui.chart, s_ui.weight_series, i, weight_point);
+    }
+    s_ui.last_sample = index;
+
+    if (weight > s_ui.weight_axis_g) {
+        s_ui.weight_axis_g = ((int32_t)weight / 20 + 1) * 20;
+        lv_chart_set_axis_range(s_ui.chart, LV_CHART_AXIS_SECONDARY_Y, 0, s_ui.weight_axis_g * 10);
+        lv_label_set_text_fmt(s_ui.weight_axis_label, "%d g", (int)s_ui.weight_axis_g);
+    }
+    lv_chart_refresh(s_ui.chart);
+}
+
+static void refresh_main(const app_view_t *v)
+{
+    const brew_t *b = &v->brew;
+    char buf[48];
+
+    int wanted = 0;
+    int ready = 0;
+    for (int d = 0; d < DEV_COUNT; d++) {
+        wanted += v->link[d] != LINK_OFF;
+        ready += v->link[d] == LINK_READY;
+    }
+    uint32_t ble_color = wanted == 0 ? COLOR_OFF : ready == wanted ? COLOR_READY : COLOR_BUSY;
+    if (wanted == 0) {
+        snprintf(buf, sizeof buf, LV_SYMBOL_BLUETOOTH);
+    } else {
+        snprintf(buf, sizeof buf, LV_SYMBOL_BLUETOOTH " %d/%d", ready, wanted);
+    }
+    lv_label_set_text(s_ui.ble_label, buf);
+    lv_obj_set_style_text_color(s_ui.ble_label, lv_color_hex(ble_color), 0);
+
+    bool running = b->shot == SHOT_RUNNING;
+    bool in_shot = running || b->shot == SHOT_PAUSED;
+    for (int i = 0; i < s_ui.shot_locked_count; i++) {
+        lv_obj_set_state(s_ui.shot_locked[i], LV_STATE_DISABLED, in_shot);
+        lv_obj_set_style_opa(s_ui.shot_locked[i], in_shot ? LV_OPA_40 : LV_OPA_COVER, 0);
+    }
+    /* The ratio stays readable but cannot open the dose panel over the graph mid-shot. */
+    if (in_shot) {
+        lv_obj_remove_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
+    } else {
+        lv_obj_add_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
+    }
+
+    snprintf(buf, sizeof buf, "%.1f s", brew_elapsed_ms(b, v->now_ms) / 1000.0);
+    lv_label_set_text(s_ui.timer_label, buf);
+
+    /* The scale being brewed on and the mode, e.g. "Arc | ESP": teal when the scale is connected, grey if not. */
+    bool pour_over = b->mode == BREW_MODE_POUR_OVER;
+    snprintf(buf, sizeof buf, "%s | %s", device_desc(b->brew_scale)->short_label, pour_over ? "PO" : "ESP");
+    lv_label_set_text(s_ui.scale_label, buf);
+    lv_obj_set_style_text_color(s_ui.scale_label,
+                                lv_color_hex(b->connected[b->brew_scale] ? COLOR_WEIGHT : COLOR_MUTED), 0);
+
+    lv_label_set_text(s_ui.pressure_caption, pour_over ? "Flow, g/s" : "Pressure, bar");
+    lv_label_set_text(s_ui.line_axis_label, pour_over ? "12 g/s" : "12 bar");
+    bool line_known = pour_over ? b->connected[b->brew_scale] : b->connected[DEV_BOOKOO];
+    if (line_known) {
+        snprintf(buf, sizeof buf, "%.1f", pour_over ? brew_flow_g_s(b, v->now_ms) : b->pressure_bar);
+        lv_label_set_text(s_ui.pressure_value, buf);
+    } else {
+        lv_label_set_text(s_ui.pressure_value, "--");
+    }
+
+    if (b->connected[b->brew_scale] || b->has_brew) {
+        snprintf(buf, sizeof buf, "%.1f", brew_output_g(b));
+        lv_label_set_text(s_ui.weight_value, buf);
+    } else {
+        lv_label_set_text(s_ui.weight_value, "--");
+    }
+    lv_label_set_text(s_ui.weight_caption, b->has_brew ? "Output, g (saved)" : "Weight, g");
+
+    float ratio;
+    if (brew_ratio(b, &ratio)) {
+        snprintf(buf, sizeof buf, "1:%.1f", ratio);
+        lv_label_set_text(s_ui.ratio_value, buf);
+    } else {
+        lv_label_set_text(s_ui.ratio_value, "--");
+    }
+    float dose;
+    if (brew_dose_g(b, &dose)) {
+        snprintf(buf, sizeof buf, "Dose %.1f g\nOut %.1f g", dose, brew_output_g(b));
+    } else {
+        snprintf(buf, sizeof buf, "Out %.1f g", brew_output_g(b));
+    }
+    lv_label_set_text(s_ui.ratio_detail, buf);
+
+    bool paused = b->shot == SHOT_PAUSED;
+    for (int i = 0; i < 4; i++) {
+        show_if(s_ui.idle_row[i], !running && !paused);
+    }
+    show_if(s_ui.stop_button, running);
+    show_if(s_ui.continue_button, paused);
+    show_if(s_ui.finish_button, paused);
+}
+
+#define FOUND_RECENTLY_MS 30000
+
+static const char *signal_text(int rssi)
+{
+    if (rssi > -65) {
+        return "strong";
+    }
+    return rssi > -80 ? "fair" : "weak";
+}
+
+static void refresh_devices(const app_view_t *v)
+{
+    char buf[64];
+    lv_label_set_text(s_ui.scan_label, v->discovering ? "Scanning" : "Scan");
+    lv_obj_set_state(s_ui.scan_button, LV_STATE_DISABLED, v->discovering);
+
+    for (int d = 0; d < DEV_COUNT; d++) {
+        link_state_t state = v->link[d];
+        int battery = v->brew.battery_pct[d];
+        bool found = v->seen_ms[d] > 0 && v->now_ms - v->seen_ms[d] < FOUND_RECENTLY_MS;
+        uint32_t color = link_color(state);
+        if (state == LINK_READY && battery >= 0) {
+            snprintf(buf, sizeof buf, "%s\nBattery %d%%", link_text(state), battery);
+        } else if (state != LINK_OFF) {
+            snprintf(buf, sizeof buf, "%s", link_text(state));
+        } else if (found) {
+            snprintf(buf, sizeof buf, "Found nearby\nSignal %s", signal_text(v->rssi[d]));
+            color = COLOR_WEIGHT;
+        } else {
+            snprintf(buf, sizeof buf, "Not found. Wake it, then tap Scan");
+            color = COLOR_MUTED;
+        }
+        lv_label_set_text(s_ui.device_status[d], buf);
+        lv_obj_set_style_text_color(s_ui.device_status[d], lv_color_hex(color), 0);
+
+        bool usable = state != LINK_OFF || found;
+        lv_obj_set_style_opa(s_ui.device_row[d], usable ? LV_OPA_COVER : LV_OPA_50, 0);
+        lv_obj_set_state(s_ui.device_toggle[d], LV_STATE_DISABLED, !usable);
+        lv_label_set_text(s_ui.device_button_label[d], state == LINK_OFF ? "Connect" : "Disconnect");
+        if (v->has_addr[d]) {
+            lv_obj_remove_flag(s_ui.device_forget[d], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_ui.device_forget[d], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void on_refresh(lv_timer_t *timer)
+{
+    app_tick(&s_ui.view);
+    record_samples(&s_ui.view);
+    refresh_main(&s_ui.view);
+    if (!lv_obj_has_flag(s_ui.devices_panel, LV_OBJ_FLAG_HIDDEN)) {
+        refresh_devices(&s_ui.view);
+    }
+    if (!lv_obj_has_flag(s_ui.setup_panel, LV_OBJ_FLAG_HIDDEN)) {
+        refresh_setup(&s_ui.view);
+    }
+    if (!lv_obj_has_flag(s_ui.settings_panel, LV_OBJ_FLAG_HIDDEN)) {
+        char buf[32];
+        ui_clock_describe_now(buf, sizeof buf);
+        lv_label_set_text(s_ui.clock_value, buf);
+        char wifi[64];
+        ui_wifi_describe(wifi, sizeof wifi);
+        if (strcmp(lv_label_get_text(s_ui.wifi_value), wifi) != 0) {
+            lv_label_set_text(s_ui.wifi_value, wifi);
+        }
+    }
+    ui_clock_refresh(&s_ui.view);
+    ui_wifi_refresh();
+}
+
+void ui_start(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(COLOR_BG), 0);
+    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    build_top_bar(scr);
+    build_readouts(scr);
+    build_chart(scr);
+    build_actions(scr);
+    build_devices_panel(scr);
+    build_settings_panel(scr);
+    build_dose_panel(scr);
+    build_setup_panel(scr);
+    ui_history_build(scr);
+    ui_wifi_build(scr);
+    ui_clock_build(scr);
+
+    s_ui.ratio_panel = lv_obj_get_parent(s_ui.ratio_value);
+    lv_obj_add_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_ui.ratio_panel, on_open_dose, LV_EVENT_CLICKED, NULL);
+
+    app_tick(&s_ui.view);
+    s_ui.chart_shot_id = s_ui.view.brew.shot_id;
+    s_ui.settings = s_ui.view.brew.cfg;
+    lv_timer_create(on_refresh, REFRESH_MS, NULL);
+}

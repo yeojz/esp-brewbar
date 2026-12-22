@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coffee Monitor</title>
+<style>
+  :root {
+    --bg: #111315; --panel: #1c1f22; --text: #ececec; --muted: #9aa0a6;
+    --line: #f08a3c; --weight: #2ec4b6; --ready: #4caf50; --busy: #e0b040; --off: #4a4f56; --grid: #30353b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    max-width: 960px; margin-inline: auto;
+  }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 12px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 17px; margin: 24px 0 8px; }
+  .muted { color: var(--muted); }
+  .pill { padding: 2px 10px; border-radius: 999px; background: var(--panel); font-size: 13px; }
+  .pill.espresso { background: #c8702a; color: #111315; font-weight: 600; }
+  .pill.pour-over { background: #6a9cf0; color: #111315; font-weight: 600; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .tile { background: var(--panel); border-radius: 12px; padding: 12px; }
+  .tile .label { color: var(--muted); font-size: 13px; }
+  .tile .value { font-size: 34px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .sub { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .panel { background: var(--panel); border-radius: 12px; padding: 12px; }
+  canvas { width: 100%; height: 240px; display: block; }
+  .legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 6px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 3px; margin-right: 6px; vertical-align: middle; background: currentColor; }
+  .devices { display: flex; flex-wrap: wrap; gap: 8px; }
+  .device { background: var(--panel); border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--off); }
+  .dot.on { background: var(--ready); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover, tbody tr.selected { background: #23272b; }
+  .table-wrap { overflow-x: auto; }
+  a { color: var(--weight); }
+  #error { color: var(--busy); display: none; margin-bottom: 8px; }
+  footer { margin-top: 24px; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Coffee Monitor</h1>
+  <span class="pill" id="mode">--</span>
+  <span class="pill" id="state">--</span>
+  <span class="muted" id="clock"></span>
+</header>
+<div id="error">The board is not answering. Retrying.</div>
+
+<section class="tiles">
+  <div class="tile"><div class="label" id="line-label">Pressure, bar</div><div class="value" id="line" style="color: var(--line)">--</div></div>
+  <div class="tile"><div class="label" id="weight-label">Weight, g</div><div class="value" id="weight" style="color: var(--weight)">--</div><div class="sub" id="scale"></div></div>
+  <div class="tile"><div class="label">Ratio</div><div class="value" id="ratio">--</div><div class="sub" id="dose"></div></div>
+  <div class="tile"><div class="label">Shot time, s</div><div class="value" id="elapsed">--</div></div>
+</section>
+
+<h2>This shot</h2>
+<div class="panel">
+  <div class="legend"><span id="live-line-legend" style="color: var(--line)">Pressure, bar</span><span style="color: var(--weight)">Weight, g</span></div>
+  <canvas id="live-chart"></canvas>
+</div>
+
+<h2>Devices</h2>
+<div class="devices" id="devices"></div>
+
+<h2>Last shots</h2>
+<div class="panel">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>#</th><th>Started</th><th>Mode</th><th>Time</th><th>Dose</th><th>Output</th><th>Ratio</th><th>Peak</th></tr></thead>
+      <tbody id="shots"><tr><td colspan="8" class="muted">Loading</td></tr></tbody>
+    </table>
+  </div>
+  <div id="shot-detail" style="display: none; margin-top: 12px;">
+    <div class="legend"><span id="shot-line-legend" style="color: var(--line)">Pressure, bar</span><span style="color: var(--weight)">Weight, g</span></div>
+    <canvas id="shot-chart"></canvas>
+  </div>
+</div>
+
+<footer class="muted">
+  Read-only. Data: <a href="/api/live">/api/live</a>, <a href="/api/shots">/api/shots</a>,
+  <a href="/api/shots?format=csv">/api/shots?format=csv</a> (for a spreadsheet).
+</footer>
+
+<script>
+"use strict";
+const POLL_MS = 500;
+const SHOTS_REFRESH_MS = 30000;
+const SCALE_NAMES = { felicita_arc: "Felicita Arc", timemore_basic3_link: "Basic 3 Link" };
+
+const $ = (id) => document.getElementById(id);
+const fmt = (v, digits = 1) => (v === null || v === undefined ? "--" : Number(v).toFixed(digits));
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/* Live shot curve, collected from the polls while a shot runs. */
+let liveShot = { line: [], weight: [], pourOver: false };
+let lastState = null;
+let shots = [];
+let selectedShot = null;
+
+function drawChart(canvas, points, lineLabel) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const pad = { l: 34, r: 40, t: 8, b: 22 };
+  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+  const maxT = Math.max(30, ...points.map((p) => p.t));
+  const maxW = Math.max(60, Math.ceil(Math.max(0, ...points.map((p) => p.weight ?? 0)) / 20) * 20);
+  const x = (t) => pad.l + (t / maxT) * pw;
+  const yLine = (v) => pad.t + ph - (Math.min(v, 12) / 12) * ph;
+  const yWeight = (v) => pad.t + ph - (Math.max(v, 0) / maxW) * ph;
+
+  ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+  ctx.fillStyle = css("--muted"); ctx.font = "12px sans-serif";
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + (ph * i) / 4;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + pw, y); ctx.stroke();
+    ctx.textAlign = "right"; ctx.fillText(String(12 - i * 3), pad.l - 6, y + 4);
+    ctx.textAlign = "left"; ctx.fillText(String(Math.round(maxW - (i * maxW) / 4)), pad.l + pw + 6, y + 4);
+  }
+  ctx.textAlign = "center";
+  const step = maxT > 60 ? 20 : 10;
+  for (let t = 0; t <= maxT; t += step) ctx.fillText(t + " s", x(t), h - 6);
+
+  const plot = (key, y, color) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 2.5; ctx.beginPath();
+    let started = false;
+    for (const p of points) {
+      if (p[key] === null || p[key] === undefined) continue;
+      if (!started) { ctx.moveTo(x(p.t), y(p[key])); started = true; } else { ctx.lineTo(x(p.t), y(p[key])); }
+    }
+    ctx.stroke();
+  };
+  plot("line", yLine, css("--line"));
+  plot("weight", yWeight, css("--weight"));
+  canvas.setAttribute("aria-label", lineLabel + " and weight over time");
+}
+
+function drawLive() {
+  const points = liveShot.line.map((p, i) => ({ t: p.t, line: p.v, weight: liveShot.weight[i]?.v ?? null }));
+  drawChart($("live-chart"), points, liveShot.pourOver ? "Flow" : "Pressure");
+}
+
+function renderLive(d) {
+  const pourOver = d.mode === "pour_over";
+  $("mode").textContent = pourOver ? "Pour-over" : "Espresso";
+  $("mode").className = "pill " + (pourOver ? "pour-over" : "espresso");
+  $("state").textContent = d.standby ? "Standby" : { idle: "Ready", running: "Brewing", paused: "Paused", done: "Done" }[d.shot.state];
+  $("clock").textContent = d.time_local ? d.time_local.replace("T", " ").slice(0, 16) : "Clock not set";
+  $("line-label").textContent = pourOver ? "Flow, g/s" : "Pressure, bar";
+  $("line").textContent = fmt(pourOver ? d.flow_g_s : d.pressure_bar);
+  const done = d.shot.state === "done" || d.shot.state === "paused";
+  $("weight-label").textContent = done ? "Output, g" : "Weight, g";
+  $("weight").textContent = fmt(done ? d.output_g : d.weight_g);
+  $("scale").textContent = "On " + (SCALE_NAMES[d.brew_scale] || d.brew_scale);
+  $("ratio").textContent = d.ratio === null ? "--" : "1:" + fmt(d.ratio);
+  $("dose").textContent = "Dose " + (d.dose_g === null ? "--" : fmt(d.dose_g) + " g");
+  $("elapsed").textContent = fmt(d.shot.elapsed_s);
+
+  $("devices").innerHTML = "";
+  for (const dev of d.devices) {
+    const el = document.createElement("div");
+    el.className = "device";
+    const dot = document.createElement("span");
+    dot.className = "dot" + (dev.connected ? " on" : "");
+    el.append(dot, dev.name + (dev.connected ? (dev.battery_pct !== null ? ", battery " + dev.battery_pct + "%" : "") : ", not connected"));
+    $("devices").append(el);
+  }
+
+  /* Collect the curve while a shot runs; a new shot starts a new curve. */
+  const state = d.shot.state;
+  if (state === "running") {
+    /* Continue after a pause carries on the same curve. */
+    if (lastState !== "running" && lastState !== "paused") liveShot = { line: [], weight: [], pourOver };
+    const t = d.shot.elapsed_s ?? 0;
+    liveShot.line.push({ t, v: pourOver ? d.flow_g_s : d.pressure_bar });
+    liveShot.weight.push({ t, v: d.weight_g });
+  }
+  /* A shot is saved when it is finished, not when it pauses. */
+  if (lastState !== "done" && state === "done") setTimeout(loadShots, 1500);
+  lastState = state;
+  const legend = pourOver ? "Flow, g/s" : "Pressure, bar";
+  $("live-line-legend").textContent = liveShot.line.length ? (liveShot.pourOver ? "Flow, g/s" : "Pressure, bar") : legend;
+  drawLive();
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/live", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    renderLive(await r.json());
+    $("error").style.display = "none";
+  } catch (e) {
+    $("error").style.display = "block";
+  }
+  setTimeout(poll, POLL_MS);
+}
+
+function showShot(shot) {
+  selectedShot = shot.number;
+  const pourOver = shot.mode === "pour_over";
+  const line = pourOver ? shot.flow_g_s : shot.pressure_bar;
+  const points = line.map((v, i) => ({ t: i * shot.sample_interval_s, line: v, weight: shot.weight_g[i] }));
+  $("shot-line-legend").textContent = pourOver ? "Flow, g/s" : "Pressure, bar";
+  $("shot-detail").style.display = "block";
+  drawChart($("shot-chart"), points, pourOver ? "Flow" : "Pressure");
+  for (const tr of $("shots").children) tr.classList.toggle("selected", tr.dataset.number === String(shot.number));
+}
+
+function renderShots() {
+  const body = $("shots");
+  body.innerHTML = "";
+  if (!shots.length) {
+    body.innerHTML = '<tr><td colspan="8" class="muted">No saved shots yet.</td></tr>';
+    $("shot-detail").style.display = "none";
+    return;
+  }
+  for (const s of shots) {
+    const tr = document.createElement("tr");
+    tr.dataset.number = s.number;
+    const pourOver = s.mode === "pour_over";
+    const offset = !pourOver && s.pressure_offset_bar ? " (offset " + (s.pressure_offset_bar > 0 ? "+" : "") + fmt(s.pressure_offset_bar) + ")" : "";
+    const peak = pourOver ? fmt(s.peak_flow_g_s) + " g/s" : fmt(s.peak_pressure_bar) + " bar" + offset;
+    const cells = [
+      s.number,
+      s.started_at_local ? s.started_at_local.replace("T", " ").slice(0, 16) : "--",
+      pourOver ? "Pour-over" : "Espresso",
+      fmt(s.duration_s) + " s",
+      s.dose_g === null ? "--" : fmt(s.dose_g) + " g",
+      s.output_g === null ? "--" : fmt(s.output_g) + " g",
+      s.ratio === null ? "--" : "1:" + fmt(s.ratio),
+      peak,
+    ];
+    for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.append(td); }
+    tr.addEventListener("click", () => showShot(s));
+    body.append(tr);
+  }
+  showShot(shots.find((s) => s.number === selectedShot) || shots[0]);
+}
+
+async function loadShots() {
+  try {
+    const r = await fetch("/api/shots", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    shots = (await r.json()).shots;
+    renderShots();
+  } catch (e) {
+    /* the live poll reports the board being away */
+  }
+}
+
+window.addEventListener("resize", () => {
+  drawLive();
+  const s = shots.find((x) => x.number === selectedShot);
+  if (s) showShot(s);
+});
+poll();
+loadShots();
+setInterval(loadShots, SHOTS_REFRESH_MS);
+</script>
+</body>
+</html>
