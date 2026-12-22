@@ -96,3 +96,7 @@ make -C test/host test
 - [Bookoo's published protocol](https://github.com/BooKooCode/OpenSource/blob/main/espresso_monitor/protocols.md)
 
 This project is not affiliated with Bookoo, Felicita, Timemore or Waveshare.
+
+## Licence
+
+Copyright (C) 2026 Gerald Yeo. Licensed under the [GNU General Public License v3.0](LICENSE).
