@@ -6,9 +6,10 @@ A touch screen brew monitor for espresso and pour-over. It reads your pressure g
 and shows pressure, weight, ratio and a live graph on one screen.
 
 <p>
-  <img src="docs/images/brewing.png" width="32%" alt="Espresso shot in progress with pressure, weight, ratio and a live graph">
-  <img src="docs/images/pour-over.png" width="32%" alt="Pour-over in progress with flow rate and weight">
-  <img src="docs/images/shot-detail.png" width="32%" alt="Saved shot with its values and graph">
+  <img src="docs/images/brewing.png" width="24%" alt="Espresso shot in progress with pressure, weight, ratio and a live graph">
+  <img src="docs/images/pour-over.png" width="24%" alt="Pour-over in progress with flow rate and weight">
+  <img src="docs/images/shot-detail.png" width="24%" alt="Saved shot with its values and graph">
+  <img src="docs/images/standby.png" width="24%" alt="Standby clock with the time, date and a Start brewing button">
 </p>
 
 ## Features
