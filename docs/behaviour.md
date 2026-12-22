@@ -16,6 +16,8 @@ How the board behaves, screen by screen. For setup, see the [README](../README.m
 
 ## Main screen
 
+<img src="images/splash.png" width="320" alt="Start-up screen with the BrewBar name">
+
 A start-up screen shows for about two seconds after power-on; tap to skip it.
 
 The top bar, left to right:
