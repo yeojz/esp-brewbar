@@ -1,6 +1,6 @@
 # esp-brewbar
 
-<img src="docs/images/logo.png" width="320" alt="BrewBar logo: a shot's pressure and weight curves above the name">
+<img src="docs/images/logo.png" width="160" alt="BrewBar logo: a shot's pressure and weight curves above the name">
 
 A touch screen brew monitor for espresso and pour-over. It reads your pressure gauge and scales over Bluetooth
 and shows pressure, weight, ratio and a live graph on one screen.
