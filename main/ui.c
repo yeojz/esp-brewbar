@@ -1060,7 +1060,9 @@ static void refresh_main(const app_view_t *v)
     } else {
         lv_label_set_text(s_ui.weight_value, "--");
     }
-    lv_label_set_text(s_ui.weight_caption, b->has_brew ? "Output, g (saved)" : "Weight, g");
+    /* A paused shot is not saved yet, and one too short to keep never is. */
+    bool saved = b->shot == SHOT_DONE && brew_elapsed_ms(b, v->now_ms) >= HISTORY_MIN_SHOT_MS;
+    lv_label_set_text(s_ui.weight_caption, !b->has_brew ? "Weight, g" : saved ? "Output, g (saved)" : "Output, g");
 
     float ratio;
     if (brew_ratio(b, &ratio)) {
