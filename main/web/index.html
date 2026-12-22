@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coffee Monitor</title>
+<title>BrewBar</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 360 360%22%3E%3Crect width=%22360%22 height=%22360%22 rx=%2270%22 fill=%22%23111315%22/%3E%3Cg transform=%22translate(20 80) scale(1 1.5)%22 fill=%22none%22 stroke-width=%2230%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpolyline stroke=%22%232ec4b6%22 points=%224,126 24,126 44,126 64,126 84,126 100,125 116,121 134,115 154,107 176,98 198,88 220,78 244,66 268,54 292,42 316,30%22/%3E%3Cpolyline stroke=%22%23f08a3c%22 points=%224,126 16,104 28,98 52,100 76,98 90,78 104,42 116,18 130,8 150,8 180,14 210,20 240,28 270,37 296,46 316,54%22/%3E%3C/g%3E%3C/svg%3E">
 <style>
   :root {
     --bg: #111315; --panel: #1c1f22; --text: #ececec; --muted: #9aa0a6;
@@ -17,6 +18,8 @@
   }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 12px; }
   h1 { font-size: 22px; margin: 0; }
+  h1 .logo { width: 48px; height: 20px; margin-right: 10px; overflow: visible; }
+  h1 .bar { color: var(--line); }
   h2 { font-size: 17px; margin: 24px 0 8px; }
   .muted { color: var(--muted); }
   .pill { padding: 2px 10px; border-radius: 999px; background: var(--panel); font-size: 13px; }
@@ -48,7 +51,12 @@
 </head>
 <body>
 <header>
-  <h1>Coffee Monitor</h1>
+  <h1>
+    <svg class="logo" viewBox="0 0 320 134" fill="none" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline stroke="var(--weight)" points="4,126 24,126 44,126 64,126 84,126 100,125 116,121 134,115 154,107 176,98 198,88 220,78 244,66 268,54 292,42 316,30"/>
+      <polyline stroke="var(--line)" points="4,126 16,104 28,98 52,100 76,98 90,78 104,42 116,18 130,8 150,8 180,14 210,20 240,28 270,37 296,46 316,54"/>
+    </svg>Brew<span class="bar">Bar</span>
+  </h1>
   <span class="pill" id="mode">--</span>
   <span class="pill" id="state">--</span>
   <span class="muted" id="clock"></span>

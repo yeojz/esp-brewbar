@@ -38,10 +38,10 @@ static esp_err_t on_page(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    /* The page only loads its own inline code and reads this board's API. */
+    /* The page only loads its own inline code and icon, and reads this board's API. */
     httpd_resp_set_hdr(req, "Content-Security-Policy",
                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
-                       "img-src 'self'; form-action 'none'; frame-ancestors 'none'");
+                       "img-src data:; form-action 'none'; frame-ancestors 'none'");
     return httpd_resp_sendstr(req, index_html_start);
 }
 
