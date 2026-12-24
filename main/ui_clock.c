@@ -56,6 +56,7 @@ void ui_clock_describe_now(char *buf, size_t cap)
 
 static void on_start_brewing(lv_event_t *e)
 {
+    app_set_mode((brew_mode_t)(intptr_t)lv_event_get_user_data(e));
     app_set_standby(false);
 }
 
@@ -76,18 +77,23 @@ static void build_standby(lv_obj_t *scr)
     lv_obj_align(s_clock.time_label, LV_ALIGN_CENTER, 0, -90);
 
     s_clock.date_label = make_label(standby, &lv_font_montserrat_28, COLOR_MUTED, "");
-    lv_obj_align(s_clock.date_label, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_set_style_text_align(s_clock.date_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(s_clock.date_label, 6, 0);
+    lv_obj_align(s_clock.date_label, LV_ALIGN_CENTER, 0, 20);
 
     s_clock.hint_label = make_label(standby, &lv_font_montserrat_16, COLOR_MUTED,
                                     "Set the time in Settings, under Clock");
     lv_obj_align(s_clock.hint_label, LV_ALIGN_CENTER, 0, 50);
 
-    lv_obj_t *label = NULL;
-    lv_obj_t *start = make_button(standby, 280, 80, "Start brewing", on_start_brewing, NULL, &label);
-    lv_obj_set_style_text_font(label, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_bg_color(start, lv_color_hex(0x1f3d2b), 0);
-    lv_obj_set_style_text_color(label, lv_color_hex(COLOR_READY), 0);
-    lv_obj_align(start, LV_ALIGN_BOTTOM_MID, 0, -40);
+    for (int m = 0; m < BREW_MODE_COUNT; m++) {
+        lv_obj_t *label = NULL;
+        lv_obj_t *start = make_button(standby, 136, 80, brew_mode_short_name((uint8_t)m), on_start_brewing,
+                                      (void *)(intptr_t)m, &label);
+        lv_obj_set_style_text_font(label, &lv_font_montserrat_28, 0);
+        lv_obj_set_style_bg_color(start, lv_color_hex(0x1f3d2b), 0);
+        lv_obj_set_style_text_color(label, lv_color_hex(COLOR_READY), 0);
+        lv_obj_align(start, LV_ALIGN_BOTTOM_MID, (m - 1) * 150, -40);
+    }
 
     lv_obj_add_flag(standby, LV_OBJ_FLAG_HIDDEN);
     s_clock.standby = standby;
@@ -106,7 +112,7 @@ static void refresh_clock_labels(void)
     if (valid) {
         strftime(buf, sizeof buf, "%H:%M", &now);
         lv_label_set_text(s_clock.time_label, buf);
-        strftime(buf, sizeof buf, "%A, %d %B %Y", &now);
+        strftime(buf, sizeof buf, "%A\n%d %B %Y", &now);
         lv_label_set_text(s_clock.date_label, buf);
         lv_obj_add_flag(s_clock.hint_label, LV_OBJ_FLAG_HIDDEN);
     } else {

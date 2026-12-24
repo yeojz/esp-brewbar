@@ -24,7 +24,8 @@
   .muted { color: var(--muted); }
   .pill { padding: 2px 10px; border-radius: 999px; background: var(--panel); font-size: 13px; }
   .pill.espresso { background: #c8702a; color: #111315; font-weight: 600; }
-  .pill.pour-over { background: #6a9cf0; color: #111315; font-weight: 600; }
+  .pill.filter { background: #6a9cf0; color: #111315; font-weight: 600; }
+  .pill.ratio { background: #2ec4b6; color: #111315; font-weight: 600; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
   .tile { background: var(--panel); border-radius: 12px; padding: 12px; }
   .tile .label { color: var(--muted); font-size: 13px; }
@@ -64,7 +65,7 @@
 <div id="error">The board is not answering. Retrying.</div>
 
 <section class="tiles">
-  <div class="tile"><div class="label" id="line-label">Pressure, bar</div><div class="value" id="line" style="color: var(--line)">--</div></div>
+  <div class="tile" id="line-tile"><div class="label" id="line-label">Pressure, bar</div><div class="value" id="line" style="color: var(--line)">--</div></div>
   <div class="tile"><div class="label" id="weight-label">Weight, g</div><div class="value" id="weight" style="color: var(--weight)">--</div><div class="sub" id="scale"></div></div>
   <div class="tile"><div class="label">Ratio</div><div class="value" id="ratio">--</div><div class="sub" id="dose"></div></div>
   <div class="tile"><div class="label">Shot time, s</div><div class="value" id="elapsed">--</div></div>
@@ -104,12 +105,20 @@ const POLL_MS = 500;
 const SHOTS_REFRESH_MS = 30000;
 const SCALE_NAMES = { felicita_arc: "Felicita Arc", timemore_basic3_link: "Basic 3 Link" };
 
+/* What the orange line shows in each mode; ratio brews have weight only. */
+const MODES = {
+  espresso: { name: "Espresso", line: "Pressure", unit: "bar", live: "pressure_bar", peak: "peak_pressure_bar" },
+  filter: { name: "Filter", line: "Flow", unit: "g/s", live: "flow_g_s", peak: "peak_flow_g_s" },
+  ratio: { name: "Ratio", line: null },
+};
+const modeOf = (key) => MODES[key] || MODES.ratio;
+
 const $ = (id) => document.getElementById(id);
 const fmt = (v, digits = 1) => (v === null || v === undefined ? "--" : Number(v).toFixed(digits));
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /* Live shot curve, collected from the polls while a shot runs. */
-let liveShot = { line: [], weight: [], pourOver: false };
+let liveShot = { line: [], weight: [], mode: null };
 let lastState = null;
 let shots = [];
 let selectedShot = null;
@@ -135,7 +144,7 @@ function drawChart(canvas, points, lineLabel) {
   for (let i = 0; i <= 4; i++) {
     const y = pad.t + (ph * i) / 4;
     ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + pw, y); ctx.stroke();
-    ctx.textAlign = "right"; ctx.fillText(String(12 - i * 3), pad.l - 6, y + 4);
+    if (lineLabel) { ctx.textAlign = "right"; ctx.fillText(String(12 - i * 3), pad.l - 6, y + 4); }
     ctx.textAlign = "left"; ctx.fillText(String(Math.round(maxW - (i * maxW) / 4)), pad.l + pw + 6, y + 4);
   }
   ctx.textAlign = "center";
@@ -153,22 +162,28 @@ function drawChart(canvas, points, lineLabel) {
   };
   plot("line", yLine, css("--line"));
   plot("weight", yWeight, css("--weight"));
-  canvas.setAttribute("aria-label", lineLabel + " and weight over time");
+  canvas.setAttribute("aria-label", (lineLabel ? lineLabel + " and weight" : "Weight") + " over time");
+}
+
+function showLegend(el, mode) {
+  el.style.display = mode.line ? "" : "none";
+  el.textContent = mode.line + ", " + mode.unit;
 }
 
 function drawLive() {
   const points = liveShot.line.map((p, i) => ({ t: p.t, line: p.v, weight: liveShot.weight[i]?.v ?? null }));
-  drawChart($("live-chart"), points, liveShot.pourOver ? "Flow" : "Pressure");
+  drawChart($("live-chart"), points, (liveShot.mode || MODES.espresso).line);
 }
 
 function renderLive(d) {
-  const pourOver = d.mode === "pour_over";
-  $("mode").textContent = pourOver ? "Pour-over" : "Espresso";
-  $("mode").className = "pill " + (pourOver ? "pour-over" : "espresso");
-  $("state").textContent = d.standby ? "Standby" : { idle: "Ready", running: "Brewing", paused: "Paused", done: "Done" }[d.shot.state];
+  const mode = modeOf(d.mode);
+  $("mode").textContent = mode.name;
+  $("mode").className = "pill " + d.mode;
+  $("state").textContent = d.standby ? "Standby" : { idle: "Idle", ready: "Ready", running: "Brewing", paused: "Paused", done: "Done" }[d.shot.state];
   $("clock").textContent = d.time_local ? d.time_local.replace("T", " ").slice(0, 16) : "Clock not set";
-  $("line-label").textContent = pourOver ? "Flow, g/s" : "Pressure, bar";
-  $("line").textContent = fmt(pourOver ? d.flow_g_s : d.pressure_bar);
+  $("line-tile").style.display = mode.line ? "" : "none";
+  $("line-label").textContent = mode.line + ", " + mode.unit;
+  $("line").textContent = fmt(d[mode.live]);
   const done = d.shot.state === "done" || d.shot.state === "paused";
   $("weight-label").textContent = done ? "Output, g" : "Weight, g";
   $("weight").textContent = fmt(done ? d.output_g : d.weight_g);
@@ -191,16 +206,16 @@ function renderLive(d) {
   const state = d.shot.state;
   if (state === "running") {
     /* Continue after a pause carries on the same curve. */
-    if (lastState !== "running" && lastState !== "paused") liveShot = { line: [], weight: [], pourOver };
+    if (lastState !== "running" && lastState !== "paused") liveShot = { line: [], weight: [], mode };
     const t = d.shot.elapsed_s ?? 0;
-    liveShot.line.push({ t, v: pourOver ? d.flow_g_s : d.pressure_bar });
+    liveShot.line.push({ t, v: d[mode.live] });
     liveShot.weight.push({ t, v: d.weight_g });
   }
   /* A shot is saved when it is finished, not when it pauses. */
   if (lastState !== "done" && state === "done") setTimeout(loadShots, 1500);
   lastState = state;
-  const legend = pourOver ? "Flow, g/s" : "Pressure, bar";
-  $("live-line-legend").textContent = liveShot.line.length ? (liveShot.pourOver ? "Flow, g/s" : "Pressure, bar") : legend;
+  if (!liveShot.line.length) liveShot.mode = mode;
+  showLegend($("live-line-legend"), liveShot.mode);
   drawLive();
 }
 
@@ -218,12 +233,12 @@ async function poll() {
 
 function showShot(shot) {
   selectedShot = shot.number;
-  const pourOver = shot.mode === "pour_over";
-  const line = pourOver ? shot.flow_g_s : shot.pressure_bar;
-  const points = line.map((v, i) => ({ t: i * shot.sample_interval_s, line: v, weight: shot.weight_g[i] }));
-  $("shot-line-legend").textContent = pourOver ? "Flow, g/s" : "Pressure, bar";
+  const mode = modeOf(shot.mode);
+  const line = shot[mode.live];
+  const points = shot.weight_g.map((weight, i) => ({ t: i * shot.sample_interval_s, line: line?.[i], weight }));
+  showLegend($("shot-line-legend"), mode);
   $("shot-detail").style.display = "block";
-  drawChart($("shot-chart"), points, pourOver ? "Flow" : "Pressure");
+  drawChart($("shot-chart"), points, mode.line);
   for (const tr of $("shots").children) tr.classList.toggle("selected", tr.dataset.number === String(shot.number));
 }
 
@@ -238,13 +253,13 @@ function renderShots() {
   for (const s of shots) {
     const tr = document.createElement("tr");
     tr.dataset.number = s.number;
-    const pourOver = s.mode === "pour_over";
-    const offset = !pourOver && s.pressure_offset_bar ? " (offset " + (s.pressure_offset_bar > 0 ? "+" : "") + fmt(s.pressure_offset_bar) + ")" : "";
-    const peak = pourOver ? fmt(s.peak_flow_g_s) + " g/s" : fmt(s.peak_pressure_bar) + " bar" + offset;
+    const mode = modeOf(s.mode);
+    const offset = s.pressure_offset_bar ? " (offset " + (s.pressure_offset_bar > 0 ? "+" : "") + fmt(s.pressure_offset_bar) + ")" : "";
+    const peak = mode.line ? fmt(s[mode.peak]) + " " + mode.unit + offset : "--";
     const cells = [
       s.number,
       s.started_at_local ? s.started_at_local.replace("T", " ").slice(0, 16) : "--",
-      pourOver ? "Pour-over" : "Espresso",
+      mode.name,
       fmt(s.duration_s) + " s",
       s.dose_g === null ? "--" : fmt(s.dose_g) + " g",
       s.output_g === null ? "--" : fmt(s.output_g) + " g",

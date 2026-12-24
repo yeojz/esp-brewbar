@@ -92,26 +92,31 @@ static void show_detail(const brew_record_t *r)
     format_title(title, sizeof title, r);
     lv_label_set_text(s_hist.detail_title, title);
 
-    bool pour_over = r->mode == BREW_MODE_POUR_OVER;
-    char dose[16], output[16], ratio[16], offset[40] = "", text[256];
-    if (!pour_over && r->pressure_offset_dbar != 0) {
+    bool has_line = r->mode != BREW_MODE_RATIO; /* ratio brews record weight only */
+    const char *unit = r->mode == BREW_MODE_FILTER ? "g/s" : "bar";
+    char dose[16], output[16], ratio[16], peak[24] = "", offset[40] = "", text[256];
+    if (has_line) {
+        snprintf(peak, sizeof peak, "    Peak %.1f %s", r->peak_line_d / 10.0, unit);
+    }
+    if (r->pressure_offset_dbar != 0) {
         snprintf(offset, sizeof offset, "\nPressure offset %+.1f bar", r->pressure_offset_dbar / 10.0);
     }
     format_grams(dose, sizeof dose, history_dose_dg(r));
     format_grams(output, sizeof output, r->output_dg);
     format_ratio(ratio, sizeof ratio, r);
-    snprintf(text, sizeof text, "%s    Dose %s\nOutput %s    Ratio %s\nTime %.1f s    Peak %.1f %s%s",
-             pour_over ? "Pour-over" : "Espresso", dose, output, ratio, r->duration_ds / 10.0, r->peak_line_d / 10.0,
-             pour_over ? "g/s" : "bar", offset);
+    snprintf(text, sizeof text, "%s    Dose %s\nOutput %s    Ratio %s\nTime %.1f s%s%s",
+             brew_mode_name(r->mode), dose, output, ratio, r->duration_ds / 10.0, peak, offset);
     lv_label_set_text(s_hist.detail_values, text);
 
-    lv_label_set_text(s_hist.line_axis_label, pour_over ? "12 g/s" : "12 bar");
+    lv_label_set_text_fmt(s_hist.line_axis_label, has_line ? "12 %s" : "", unit);
     lv_chart_set_all_values(s_hist.chart, s_hist.pressure_series, LV_CHART_POINT_NONE);
     lv_chart_set_all_values(s_hist.chart, s_hist.weight_series, LV_CHART_POINT_NONE);
     int32_t max_weight_dg = 600;
     for (uint32_t i = 0; i < r->sample_count; i++) {
-        lv_chart_set_series_value_by_id(s_hist.chart, s_hist.pressure_series, i, r->line_d[i]);
-        lv_chart_set_series_value_by_id(s_hist.chart, s_hist.weight_series, i, r->weight_dg[i]);
+        lv_chart_set_series_value_by_id(s_hist.chart, s_hist.pressure_series, i,
+                                       has_line ? r->line_d[i] : LV_CHART_POINT_NONE);
+        lv_chart_set_series_value_by_id(s_hist.chart, s_hist.weight_series, i,
+                                       r->weight_dg[i] == HISTORY_NO_WEIGHT ? LV_CHART_POINT_NONE : r->weight_dg[i]);
         if (r->weight_dg[i] > max_weight_dg) {
             max_weight_dg = r->weight_dg[i];
         }
@@ -192,7 +197,7 @@ static void refresh_list(void)
         format_grams(dose, sizeof dose, history_dose_dg(r));
         format_grams(output, sizeof output, r->output_dg);
         format_ratio(ratio, sizeof ratio, r);
-        snprintf(detail, sizeof detail, "%s: %s in, %s out, %s, %.1f s", r->mode == BREW_MODE_POUR_OVER ? "PO" : "ESP",
+        snprintf(detail, sizeof detail, "%s: %s in, %s out, %s, %.1f s", brew_mode_short_name(r->mode),
                  dose, output, ratio, r->duration_ds / 10.0);
         lv_label_set_text(s_hist.row_title[i], title);
         lv_label_set_text(s_hist.row_detail[i], detail);

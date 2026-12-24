@@ -17,7 +17,7 @@ typedef struct {
     uint8_t mode;             /* brew_mode_t */
     /*
      * Espresso: the pressure offset in tenths of a bar, already added to line_d and peak_line_d;
-     * subtract it for the raw sensor reading. 0 for pour-over and for shots saved before offsets existed.
+     * subtract it for the raw sensor reading. 0 for other modes and for shots saved before offsets existed.
      */
     int8_t pressure_offset_dbar;
     uint8_t reserved[2];
@@ -29,7 +29,7 @@ typedef struct {
     uint8_t peak_line_d;      /* highest value of line_d */
     uint8_t brew_scale;
     uint8_t sample_count;
-    /* Tenths of a bar for espresso, tenths of a gram per second (flow) for pour-over. */
+    /* Tenths of a bar for espresso, tenths of a gram per second (flow) for filter, 0 for ratio. */
     uint8_t line_d[HISTORY_SAMPLES];
     int16_t weight_dg[HISTORY_SAMPLES];
 } brew_record_t;
@@ -59,7 +59,7 @@ typedef struct {
 
 void recorder_begin(shot_recorder_t *r, int64_t started_at, uint8_t brew_scale, uint8_t mode,
                     float pressure_offset_bar);
-/* line is pressure in bar for espresso and flow in g/s for pour-over. */
+/* line is pressure in bar for espresso, flow in g/s for filter; weight_g is NAN when unknown. */
 void recorder_sample(shot_recorder_t *r, uint32_t elapsed_ms, float line, float weight_g);
 
 /* Returns false when the shot was too short to keep. */

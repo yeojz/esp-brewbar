@@ -1,5 +1,6 @@
 #include "app_state.h"
 
+#include <math.h>
 #include <time.h>
 
 #include "devices.h"
@@ -27,9 +28,12 @@ static shot_state_t s_seen_shot;
 static uint32_t s_seen_shot_id;
 static uint32_t s_open_record_shot_id; /* brew shot id the newest record belongs to, 0 when closed */
 static bool s_history_dirty;
+static int64_t s_history_changed_ms;
 static SemaphoreHandle_t s_history_save_lock;
 
 #define DISCOVERY_MS 15000
+/* A dose being adjusted changes the newest shot many times a second; flash is written once it settles. */
+#define HISTORY_SETTLE_MS 2000
 
 static int64_t now_ms(void)
 {
@@ -168,7 +172,13 @@ static void run_actions(device_id_t scale, unsigned actions)
 static void fill_dose(brew_record_t *record, const brew_t *b)
 {
     record->dose_dg = history_grams_to_dg(b->has_dose, b->dose_g);
-    record->output_dg = history_grams_to_dg(true, brew_output_g(b));
+    record->output_dg = history_grams_to_dg(b->has_brew, b->brew_g);
+}
+
+static void mark_history_changed(int64_t now)
+{
+    s_history_dirty = true;
+    s_history_changed_ms = now;
 }
 
 /* Called with the lock held after every tick. */
@@ -187,18 +197,21 @@ static void track_history(int64_t now)
     if (b->shot == SHOT_PAUSED) {
         /* kept open: Continue carries on recording, Finish saves it */
     } else if (b->shot == SHOT_RUNNING) {
-        float line = b->mode == BREW_MODE_POUR_OVER ? brew_flow_g_s(b, now) : b->pressure_bar;
-        recorder_sample(&s_recorder, brew_elapsed_ms(b, now), line, b->weight_g[b->brew_scale]);
+        float line = b->mode == BREW_MODE_ESPRESSO ? b->pressure_bar
+                     : b->mode == BREW_MODE_FILTER ? brew_flow_g_s(b, now)
+                                                   : 0;
+        float weight = b->connected[b->brew_scale] ? b->weight_g[b->brew_scale] : NAN;
+        recorder_sample(&s_recorder, brew_elapsed_ms(b, now), line, weight);
     } else if (s_recorder.active) {
         brew_record_t record;
         if (recorder_finish(&s_recorder, brew_elapsed_ms(b, now), &record)) {
             fill_dose(&record, b);
             history_push(&s_history, &record);
             s_open_record_shot_id = b->shot_id;
-            s_history_dirty = true;
+            mark_history_changed(now);
         }
     }
-    /* Doses entered after the shot still reach its record until the next shot or a reset. */
+    /* Doses entered after the shot still reach its record until Ready, the next shot or a reset. */
     if (s_open_record_shot_id == b->shot_id && b->shot == SHOT_DONE && s_history.count > 0) {
         brew_record_t *newest = &s_history.records[0];
         brew_record_t updated = *newest;
@@ -206,21 +219,21 @@ static void track_history(int64_t now)
         if (updated.dose_dg != newest->dose_dg ||
             updated.output_dg != newest->output_dg) {
             *newest = updated;
-            s_history_dirty = true;
+            mark_history_changed(now);
         }
     }
     s_seen_shot = b->shot;
     s_seen_shot_id = b->shot_id;
 }
 
-static void save_history_if_changed(void)
+static void save_history_if_changed(int64_t settle_ms)
 {
     static history_t snapshot;
     xSemaphoreTake(s_history_save_lock, portMAX_DELAY);
     lock();
-    bool dirty = s_history_dirty;
-    s_history_dirty = false;
+    bool dirty = s_history_dirty && now_ms() - s_history_changed_ms >= settle_ms;
     if (dirty) {
+        s_history_dirty = false;
         snapshot = s_history;
     }
     unlock();
@@ -250,7 +263,7 @@ void app_history_remove(uint32_t shot_number)
         s_history_dirty = true;
     }
     unlock();
-    save_history_if_changed();
+    save_history_if_changed(0);
 }
 
 void app_history_clear(void)
@@ -260,7 +273,7 @@ void app_history_clear(void)
     s_open_record_shot_id = 0;
     s_history_dirty = true;
     unlock();
-    save_history_if_changed();
+    save_history_if_changed(0);
 }
 
 /* Called with the lock held. */
@@ -297,19 +310,31 @@ void app_tick(app_view_t *view)
     unlock();
     view->now_ms = now;
     run_actions(scale, actions);
-    save_history_if_changed();
+    save_history_if_changed(HISTORY_SETTLE_MS);
 }
 
-void app_start_stop(void)
+void app_begin(void)
 {
     int64_t now = now_ms();
     lock();
-    unsigned actions = BREW_ACT_NONE;
-    if (s_brew.shot == SHOT_RUNNING) {
-        actions = brew_stop(&s_brew, now);
-    } else if (s_brew.shot != SHOT_PAUSED) {
-        actions = brew_start(&s_brew, now);
-    }
+    unsigned actions = brew_begin(&s_brew, now);
+    device_id_t scale = s_brew.brew_scale;
+    unlock();
+    run_actions(scale, actions);
+}
+
+void app_cancel(void)
+{
+    lock();
+    brew_cancel(&s_brew);
+    unlock();
+}
+
+void app_stop(void)
+{
+    int64_t now = now_ms();
+    lock();
+    unsigned actions = brew_stop(&s_brew, now);
     device_id_t scale = s_brew.brew_scale;
     unlock();
     run_actions(scale, actions);
@@ -385,13 +410,13 @@ void app_reset(void)
 void app_select_brew_scale(device_id_t dev)
 {
     lock();
-    bool running = s_brew.shot == SHOT_RUNNING || s_brew.shot == SHOT_PAUSED;
-    if (!running) {
+    bool changed = !brew_busy(&s_brew) && s_brew.brew_scale != dev;
+    if (changed) {
         brew_set_brew_scale(&s_brew, dev);
         s_cfg.brew_scale = dev;
     }
     unlock();
-    if (!running) {
+    if (changed) {
         save_config();
     }
 }
@@ -399,7 +424,7 @@ void app_select_brew_scale(device_id_t dev)
 void app_set_mode(brew_mode_t mode)
 {
     lock();
-    bool changed = s_brew.shot != SHOT_RUNNING && s_brew.shot != SHOT_PAUSED && s_brew.mode != mode;
+    bool changed = !brew_busy(&s_brew) && s_brew.mode != mode;
     if (changed) {
         brew_set_mode(&s_brew, mode);
     }

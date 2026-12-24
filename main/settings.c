@@ -213,7 +213,7 @@ brew_mode_t settings_load_mode(void)
         nvs_get_u8(nvs, NVS_KEY_MODE, &mode);
         nvs_close(nvs);
     }
-    return mode == BREW_MODE_POUR_OVER ? BREW_MODE_POUR_OVER : BREW_MODE_ESPRESSO;
+    return mode < BREW_MODE_COUNT ? (brew_mode_t)mode : BREW_MODE_ESPRESSO;
 }
 
 esp_err_t settings_save_mode(brew_mode_t mode)
