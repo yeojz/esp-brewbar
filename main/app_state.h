@@ -32,8 +32,8 @@ void app_begin(void);
 void app_cancel(void);
 /* Pauses a running shot. */
 void app_stop(void);
-/* Resume or end a paused shot. Finish saves it to the history. */
-void app_continue(void);
+/* Resume or end a paused shot. Finish saves it to the history, except in ratio mode, and clears it. */
+void app_resume(void);
 void app_finish(void);
 
 /* Added to pressure readings to match a reference gauge; saved. */

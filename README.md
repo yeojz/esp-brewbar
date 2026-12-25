@@ -14,9 +14,9 @@ and shows pressure, weight, ratio and a live graph on one screen.
 
 ## Features
 
-- Three modes: espresso with pressure, filter with flow rate, and ratio with weight only
+- Three modes: espresso with pressure, filter with flow rate, and ratio as a plain display with a stopwatch
 - Ready waits for pressure or your first pour, so nothing records by accident
-- Automatic stop when pressure drops, with Continue and Finish so a false stop never loses a shot
+- Automatic stop when pressure drops, with Resume and Save so a false stop never loses a shot
 - Dose from the scale or typed in
 - Last five shots saved on the board, with graphs
 - Read-only web page and JSON/CSV API on your local network

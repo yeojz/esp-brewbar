@@ -86,8 +86,6 @@ static const char *shot_state_name(shot_state_t state)
         return "running";
     case SHOT_PAUSED:
         return "paused";
-    case SHOT_DONE:
-        return "done";
     default:
         return "idle";
     }

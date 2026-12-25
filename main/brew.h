@@ -17,7 +17,7 @@ typedef struct {
 
 /*
  * Ready waits for pressure or weight and then starts the shot; nothing starts by itself in any other state.
- * A stop, by hand or automatic, pauses the shot: it can be continued, or finished, which saves it.
+ * A stop, by hand or automatic, pauses the shot: it can be resumed, or finished, which clears it.
  * A Flair chamber can therefore be cleared in peace while paused or after finishing.
  */
 typedef enum {
@@ -25,7 +25,6 @@ typedef enum {
     SHOT_READY,
     SHOT_RUNNING,
     SHOT_PAUSED,
-    SHOT_DONE,
 } shot_state_t;
 
 /* Scale commands the caller must send after a state change. */
@@ -40,7 +39,7 @@ typedef enum {
 typedef enum {
     BREW_MODE_ESPRESSO = 0,
     BREW_MODE_FILTER = 1,
-    BREW_MODE_RATIO = 2, /* weight and ratio only */
+    BREW_MODE_RATIO = 2, /* a live display with a stopwatch; nothing is saved */
     BREW_MODE_COUNT,
 } brew_mode_t; /* saved with settings and shots, so the numbers must not change */
 
@@ -51,7 +50,7 @@ typedef enum {
     BREW_WAIT_WEIGHT,
 } brew_wait_t;
 
-/* Filter and ratio brews start once this much lands on the scale and stays there. */
+/* Filter brews start once this much lands on the scale and stays there. */
 #define BREW_POUR_START_G 2.0f
 #define BREW_POUR_HOLD_MS 300
 
@@ -90,7 +89,7 @@ typedef struct {
     int64_t below_since_ms;
     brew_wait_t ready_wait;
     float ready_base_g; /* scale reading that the pour is measured from while ready */
-    bool stop_needs_rise; /* after Continue, auto-stop waits for pressure to build again */
+    bool stop_needs_rise; /* after Resume, auto-stop waits for pressure to build again */
 
     /* Recent brew scale readings, oldest first, for the flow rate. */
     int64_t flow_t_ms[BREW_FLOW_SAMPLES];
@@ -120,18 +119,18 @@ unsigned brew_begin(brew_t *b, int64_t now_ms);
 /* Leaves ready without starting. */
 void brew_cancel(brew_t *b);
 unsigned brew_start(brew_t *b, int64_t now_ms);
-/* Pauses a running shot and freezes its output. */
+/* Pauses a running shot and freezes its output, except in ratio mode, where the weight stays live. */
 unsigned brew_stop(brew_t *b, int64_t now_ms);
 /* Resumes a paused shot; its time keeps counting from the original start. */
-unsigned brew_continue(brew_t *b);
-/* Ends a paused shot; its time ends at the last stop. */
+unsigned brew_resume(brew_t *b);
+/* Ends a paused shot and clears it, keeping the dose for the next. Save it first: nothing of it remains. */
 unsigned brew_finish(brew_t *b);
 void brew_set_pressure_offset(brew_t *b, float bar);
 
-/* Ready, running or paused: the mode, scale and dose are settled. */
+/* Ready, running or paused: the mode and scale are settled. */
 bool brew_busy(const brew_t *b);
 
-/* Clears the dose, output and shot; refused while busy. */
+/* Clears the dose and the graph; refused while busy. */
 unsigned brew_reset(brew_t *b);
 
 /* The scale the dose is read from: the Timemore when connected, since grounds are weighed there, else the brew scale. */

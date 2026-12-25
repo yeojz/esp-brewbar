@@ -179,14 +179,14 @@ function renderLive(d) {
   const mode = modeOf(d.mode);
   $("mode").textContent = mode.name;
   $("mode").className = "pill " + d.mode;
-  $("state").textContent = d.standby ? "Standby" : { idle: "Idle", ready: "Ready", running: "Brewing", paused: "Paused", done: "Done" }[d.shot.state];
+  $("state").textContent = d.standby ? "Standby" : { idle: "Idle", ready: "Ready", running: mode.line ? "Brewing" : "Timing", paused: "Stopped" }[d.shot.state];
   $("clock").textContent = d.time_local ? d.time_local.replace("T", " ").slice(0, 16) : "Clock not set";
   $("line-tile").style.display = mode.line ? "" : "none";
   $("line-label").textContent = mode.line + ", " + mode.unit;
   $("line").textContent = fmt(d[mode.live]);
-  const done = d.shot.state === "done" || d.shot.state === "paused";
-  $("weight-label").textContent = done ? "Output, g" : "Weight, g";
-  $("weight").textContent = fmt(done ? d.output_g : d.weight_g);
+  const stopped = mode.line && d.shot.state === "paused"; /* ratio weight stays live */
+  $("weight-label").textContent = stopped ? "Output, g" : "Weight, g";
+  $("weight").textContent = fmt(stopped ? d.output_g : d.weight_g);
   $("scale").textContent = "On " + (SCALE_NAMES[d.brew_scale] || d.brew_scale);
   $("ratio").textContent = d.ratio === null ? "--" : "1:" + fmt(d.ratio);
   $("dose").textContent = "Dose " + (d.dose_g === null ? "--" : fmt(d.dose_g) + " g");
@@ -204,15 +204,16 @@ function renderLive(d) {
 
   /* Collect the curve while a shot runs; a new shot starts a new curve. */
   const state = d.shot.state;
+  if (state === "idle" || state === "ready") liveShot = { line: [], weight: [], mode };
   if (state === "running") {
-    /* Continue after a pause carries on the same curve. */
+    /* Resume carries on the same curve. */
     if (lastState !== "running" && lastState !== "paused") liveShot = { line: [], weight: [], mode };
     const t = d.shot.elapsed_s ?? 0;
     liveShot.line.push({ t, v: d[mode.live] });
     liveShot.weight.push({ t, v: d.weight_g });
   }
-  /* A shot is saved when it is finished, not when it pauses. */
-  if (lastState !== "done" && state === "done") setTimeout(loadShots, 1500);
+  /* A shot is saved when it is finished, not when it stops. */
+  if (lastState === "paused" && state !== "paused" && state !== "running") setTimeout(loadShots, 1500);
   lastState = state;
   if (!liveShot.line.length) liveShot.mode = mode;
   showLegend($("live-line-legend"), liveShot.mode);

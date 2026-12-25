@@ -134,7 +134,7 @@ void brew_set_battery(brew_t *b, device_id_t dev, int pct)
 
 bool brew_busy(const brew_t *b)
 {
-    return b->shot == SHOT_READY || b->shot == SHOT_RUNNING || b->shot == SHOT_PAUSED;
+    return b->shot != SHOT_IDLE;
 }
 
 bool brew_can_start(const brew_t *b)
@@ -144,7 +144,7 @@ bool brew_can_start(const brew_t *b)
 
 brew_wait_t brew_wait(const brew_t *b)
 {
-    if (!b->cfg.auto_start) {
+    if (!b->cfg.auto_start || b->mode == BREW_MODE_RATIO) {
         return BREW_WAIT_NONE;
     }
     if (b->mode == BREW_MODE_ESPRESSO) {
@@ -190,7 +190,7 @@ unsigned brew_start(brew_t *b, int64_t now_ms)
     b->below_since_ms = NO_TIME;
     b->stop_needs_rise = false;
     unsigned actions = BREW_ACT_TIMER_RESET | BREW_ACT_TIMER_START;
-    if (b->cfg.tare_on_start) {
+    if (b->cfg.tare_on_start && b->mode != BREW_MODE_RATIO) {
         actions |= BREW_ACT_TARE;
     }
     return actions;
@@ -201,15 +201,17 @@ unsigned brew_stop(brew_t *b, int64_t now_ms)
     if (b->shot != SHOT_RUNNING) {
         return BREW_ACT_NONE;
     }
-    b->shot = SHOT_PAUSED;
     b->shot_end_ms = now_ms;
+    b->shot = SHOT_PAUSED;
     b->above_since_ms = NO_TIME;
     b->below_since_ms = NO_TIME;
-    brew_register_brew(b);
+    if (b->mode != BREW_MODE_RATIO) {
+        brew_register_brew(b);
+    }
     return BREW_ACT_TIMER_STOP;
 }
 
-unsigned brew_continue(brew_t *b)
+unsigned brew_resume(brew_t *b)
 {
     if (b->shot != SHOT_PAUSED) {
         return BREW_ACT_NONE;
@@ -227,8 +229,11 @@ unsigned brew_finish(brew_t *b)
     if (b->shot != SHOT_PAUSED) {
         return BREW_ACT_NONE;
     }
-    b->shot = SHOT_DONE;
-    return BREW_ACT_NONE;
+    b->shot = SHOT_IDLE;
+    b->shot_id++;
+    b->has_brew = false;
+    b->brew_g = 0;
+    return BREW_ACT_TIMER_RESET;
 }
 
 unsigned brew_reset(brew_t *b)
@@ -236,12 +241,9 @@ unsigned brew_reset(brew_t *b)
     if (brew_busy(b)) {
         return BREW_ACT_NONE;
     }
-    b->shot = SHOT_IDLE;
     b->shot_id++;
     b->has_dose = false;
     b->dose_g = 0;
-    b->has_brew = false;
-    b->brew_g = 0;
     return BREW_ACT_TIMER_RESET;
 }
 
