@@ -99,7 +99,13 @@ static void test_auto_start_and_stop(void)
     brew_set_connected(&b, DEV_BOOKOO, true);
     brew_set_connected(&b, DEV_FELICITA, true);
 
+    /* Pressure alone starts nothing: the shot has to be made ready first. */
     brew_set_pressure(&b, 0.8f);
+    brew_tick(&b, 0);
+    CHECK(brew_tick(&b, 900) == BREW_ACT_NONE && b.shot == SHOT_IDLE);
+    CHECK(brew_begin(&b, 950) == BREW_ACT_NONE && b.shot == SHOT_READY);
+    CHECK(brew_elapsed_ms(&b, 960) == 0);
+
     CHECK(brew_tick(&b, 1000) == BREW_ACT_NONE);
     CHECK(brew_tick(&b, 1200) == BREW_ACT_NONE);
     unsigned act = brew_tick(&b, 1300);
@@ -121,11 +127,14 @@ static void test_auto_start_and_stop(void)
     CHECK(b.shot == SHOT_PAUSED);
     CHECK(b.has_brew && NEAR(b.brew_g, 36.4f));
     CHECK(brew_elapsed_ms(&b, 99999) == 30200);
-    CHECK(brew_finish(&b) == BREW_ACT_NONE && b.shot == SHOT_DONE);
-    CHECK(brew_elapsed_ms(&b, 99999) == 30200);
+    brew_set_dose(&b, true, 18.0f);
+    uint32_t id = b.shot_id;
+    CHECK(brew_finish(&b) == BREW_ACT_TIMER_RESET && b.shot == SHOT_IDLE);
+    /* a clean screen for the next shot, with the dose kept */
+    CHECK(brew_elapsed_ms(&b, 99999) == 0 && !b.has_brew && b.shot_id != id && b.has_dose);
 }
 
-static void test_paused_shot_waits_for_continue_or_finish(void)
+static void test_paused_shot_waits_for_resume_or_finish(void)
 {
     brew_settings_t s = defaults();
     brew_t b;
@@ -146,12 +155,12 @@ static void test_paused_shot_waits_for_continue_or_finish(void)
     CHECK(brew_reset(&b) == BREW_ACT_NONE && b.shot == SHOT_PAUSED);
     CHECK(brew_elapsed_ms(&b, 19000) == 15000);
 
-    /* Continue resumes the same shot, counting time from the original start. */
-    CHECK(brew_continue(&b) == BREW_ACT_TIMER_START);
+    /* Resume carries on with the same shot, counting time from the original start. */
+    CHECK(brew_resume(&b) == BREW_ACT_TIMER_START);
     CHECK(b.shot == SHOT_RUNNING && b.shot_id == 1 && !b.has_brew);
     CHECK(brew_elapsed_ms(&b, 20000) == 20000);
 
-    /* After Continue, auto-stop waits for pressure to build again before it watches for the drop. */
+    /* After Resume, auto-stop waits for pressure to build again before it watches for the drop. */
     brew_set_pressure(&b, 0.2f);
     CHECK(brew_tick(&b, 21000) == BREW_ACT_NONE);
     CHECK(brew_tick(&b, 25000) == BREW_ACT_NONE && b.shot == SHOT_RUNNING);
@@ -161,13 +170,14 @@ static void test_paused_shot_waits_for_continue_or_finish(void)
     CHECK(brew_tick(&b, 27000) == BREW_ACT_NONE);
     CHECK(brew_tick(&b, 29000) == BREW_ACT_TIMER_STOP && b.shot == SHOT_PAUSED);
 
-    /* Finish ends it at the last stop; auto-start needs pressure to fall before the next shot. */
+    /* Its time ends at the last stop; once finished, pressure starts nothing until Ready. */
+    CHECK(brew_elapsed_ms(&b, 60000) == 29000);
     brew_finish(&b);
-    CHECK(b.shot == SHOT_DONE && brew_elapsed_ms(&b, 60000) == 29000);
+    CHECK(b.shot == SHOT_IDLE);
     brew_set_pressure(&b, 3.0f);
     brew_tick(&b, 30000);
-    CHECK(brew_tick(&b, 31000) == BREW_ACT_NONE && b.shot == SHOT_DONE);
-    CHECK(brew_continue(&b) == BREW_ACT_NONE && brew_finish(&b) == BREW_ACT_NONE);
+    CHECK(brew_tick(&b, 31000) == BREW_ACT_NONE && b.shot == SHOT_IDLE);
+    CHECK(brew_resume(&b) == BREW_ACT_NONE && brew_finish(&b) == BREW_ACT_NONE);
 }
 
 static void test_pressure_offset(void)
@@ -187,7 +197,7 @@ static void test_pressure_offset(void)
     CHECK(NEAR(b.pressure_offset_bar, BREW_PRESSURE_OFFSET_MAX_BAR));
 }
 
-static void test_no_restart_until_pressure_drops(void)
+static void test_nothing_starts_after_finish(void)
 {
     brew_settings_t s = defaults();
     brew_t b;
@@ -200,14 +210,130 @@ static void test_no_restart_until_pressure_drops(void)
 
     CHECK(brew_tick(&b, 11000) == BREW_ACT_NONE);
     CHECK(brew_tick(&b, 20000) == BREW_ACT_NONE);
-    CHECK(b.shot == SHOT_DONE);
-
     brew_set_pressure(&b, 0.0f);
     CHECK(brew_tick(&b, 21000) == BREW_ACT_NONE);
     brew_set_pressure(&b, 2.0f);
     brew_tick(&b, 22000);
-    CHECK(brew_tick(&b, 22300) != BREW_ACT_NONE);
-    CHECK(b.shot == SHOT_RUNNING && b.shot_id == 2);
+    CHECK(brew_tick(&b, 23000) == BREW_ACT_NONE && b.shot == SHOT_IDLE);
+
+    /* Cancel leaves ready, and pressure starts nothing again. */
+    uint32_t last_id = b.shot_id;
+    brew_begin(&b, 24000);
+    CHECK(b.shot == SHOT_READY && b.shot_id != last_id && !b.has_brew);
+    CHECK(brew_reset(&b) == BREW_ACT_NONE && b.shot == SHOT_READY);
+    brew_cancel(&b);
+    CHECK(b.shot == SHOT_IDLE);
+    brew_tick(&b, 25000);
+    CHECK(brew_tick(&b, 26000) == BREW_ACT_NONE && b.shot == SHOT_IDLE);
+
+    /* Tapping Ready late, with pressure already up, still records the shot. */
+    brew_begin(&b, 27000);
+    brew_tick(&b, 27100);
+    CHECK(brew_tick(&b, 27400) != BREW_ACT_NONE && b.shot == SHOT_RUNNING);
+    brew_cancel(&b);
+    CHECK(b.shot == SHOT_RUNNING);
+    CHECK(brew_begin(&b, 28000) == BREW_ACT_NONE && b.shot == SHOT_RUNNING);
+}
+
+static void test_what_can_start(void)
+{
+    brew_settings_t s = defaults();
+    brew_t b;
+    brew_init(&b, &s, DEV_FELICITA);
+    CHECK(!brew_can_start(&b) && brew_begin(&b, 0) == BREW_ACT_NONE && b.shot == SHOT_IDLE);
+    /* another scale does not count: it is not the one being brewed on */
+    brew_set_connected(&b, DEV_TIMEMORE, true);
+    CHECK(!brew_can_start(&b));
+    brew_set_connected(&b, DEV_BOOKOO, true);
+    CHECK(brew_can_start(&b) && brew_wait(&b) == BREW_WAIT_PRESSURE);
+    brew_set_mode(&b, BREW_MODE_FILTER);
+    CHECK(!brew_can_start(&b));
+    brew_set_mode(&b, BREW_MODE_RATIO);
+    CHECK(!brew_can_start(&b));
+    brew_set_connected(&b, DEV_FELICITA, true);
+    CHECK(brew_can_start(&b) && brew_wait(&b) == BREW_WAIT_NONE);
+    brew_set_mode(&b, BREW_MODE_FILTER);
+    CHECK(brew_can_start(&b) && brew_wait(&b) == BREW_WAIT_WEIGHT);
+    /* espresso without the Bookoo starts by hand */
+    brew_set_mode(&b, BREW_MODE_ESPRESSO);
+    brew_set_connected(&b, DEV_BOOKOO, false);
+    CHECK(brew_can_start(&b) && brew_wait(&b) == BREW_WAIT_NONE);
+    CHECK(brew_begin(&b, 0) != BREW_ACT_NONE && b.shot == SHOT_RUNNING);
+}
+
+static void test_pressure_only_shot_has_no_output(void)
+{
+    brew_settings_t s = defaults();
+    brew_t b;
+    float ratio;
+    brew_init(&b, &s, DEV_FELICITA);
+    brew_set_connected(&b, DEV_BOOKOO, true);
+    brew_set_dose(&b, true, 18.0f);
+    brew_start(&b, 0);
+    CHECK(!brew_output_known(&b) && !brew_ratio(&b, &ratio));
+    brew_stop(&b, 20000);
+    CHECK(!b.has_brew && !brew_output_known(&b) && !brew_ratio(&b, &ratio));
+}
+
+static void test_ready_starts_on_weight(void)
+{
+    brew_settings_t s = defaults();
+    brew_t b;
+    brew_init(&b, &s, DEV_FELICITA);
+    brew_set_mode(&b, BREW_MODE_FILTER);
+    brew_set_connected(&b, DEV_FELICITA, true);
+    brew_set_weight(&b, DEV_FELICITA, 250.0f); /* brewer on the scale, not yet tared */
+    CHECK(brew_begin(&b, 0) == BREW_ACT_TARE && b.shot == SHOT_READY);
+    CHECK(brew_tick(&b, 100) == BREW_ACT_NONE);
+    brew_set_weight(&b, DEV_FELICITA, 0.0f);
+    CHECK(brew_tick(&b, 1000) == BREW_ACT_NONE);
+    /* lifting the brewer and putting it back is not a pour */
+    brew_set_weight(&b, DEV_FELICITA, -250.0f);
+    brew_tick(&b, 2000);
+    brew_set_weight(&b, DEV_FELICITA, 0.4f);
+    brew_tick(&b, 3000);
+    CHECK(brew_tick(&b, 4000) == BREW_ACT_NONE && b.shot == SHOT_READY);
+    /* a knock that does not last is not one either */
+    brew_set_weight(&b, DEV_FELICITA, 5.0f);
+    brew_tick(&b, 4100);
+    brew_set_weight(&b, DEV_FELICITA, 0.0f);
+    CHECK(brew_tick(&b, 4500) == BREW_ACT_NONE && b.shot == SHOT_READY);
+
+    brew_set_weight(&b, DEV_FELICITA, 2.5f);
+    CHECK(brew_tick(&b, 5000) == BREW_ACT_NONE);
+    brew_set_weight(&b, DEV_FELICITA, 6.0f);
+    /* no tare now, which would drop the water already poured; time counts from when it landed */
+    CHECK(brew_tick(&b, 5300) == (BREW_ACT_TIMER_RESET | BREW_ACT_TIMER_START));
+    CHECK(b.shot == SHOT_RUNNING && brew_elapsed_ms(&b, 5300) == 300);
+
+    /* without taring, the pour is measured from what is already on the scale */
+    s.tare_on_start = false;
+    brew_init(&b, &s, DEV_FELICITA);
+    brew_set_mode(&b, BREW_MODE_FILTER);
+    brew_set_connected(&b, DEV_FELICITA, true);
+    brew_set_weight(&b, DEV_FELICITA, 250.0f);
+    CHECK(brew_begin(&b, 0) == BREW_ACT_NONE);
+    brew_tick(&b, 100);
+    CHECK(brew_tick(&b, 1000) == BREW_ACT_NONE && b.shot == SHOT_READY);
+    brew_set_weight(&b, DEV_FELICITA, 253.0f);
+    brew_tick(&b, 1100);
+    CHECK(brew_tick(&b, 1400) != BREW_ACT_NONE && b.shot == SHOT_RUNNING);
+
+    /* a scale that drops out ends ready, as its first reading back would look like a pour */
+    brew_init(&b, &s, DEV_FELICITA);
+    brew_set_mode(&b, BREW_MODE_FILTER);
+    brew_set_connected(&b, DEV_FELICITA, true);
+    brew_begin(&b, 0);
+    brew_set_connected(&b, DEV_FELICITA, false);
+    CHECK(b.shot == SHOT_IDLE);
+
+    /* switched off in settings: starts by hand */
+    s.auto_start = false;
+    brew_init(&b, &s, DEV_FELICITA);
+    brew_set_mode(&b, BREW_MODE_FILTER);
+    brew_set_connected(&b, DEV_FELICITA, true);
+    brew_begin(&b, 0);
+    CHECK(b.shot == SHOT_RUNNING);
 }
 
 static void test_auto_start_disabled_and_no_pressure_device(void)
@@ -220,6 +346,8 @@ static void test_auto_start_disabled_and_no_pressure_device(void)
     brew_set_pressure(&b, 5.0f);
     brew_tick(&b, 0);
     CHECK(brew_tick(&b, 5000) == BREW_ACT_NONE);
+    brew_begin(&b, 6000); /* nothing to wait for, so the button starts the shot */
+    CHECK(b.shot == SHOT_RUNNING);
 
     s.auto_start = true;
     brew_init(&b, &s, DEV_FELICITA);
@@ -284,16 +412,55 @@ static void test_flow_rate(void)
     CHECK(b.flow_count == 0);
 }
 
-static void test_pour_over_never_auto_starts(void)
+static void test_ratio_mode_is_a_stopwatch(void)
+{
+    brew_settings_t s = defaults();
+    brew_t b;
+    float ratio;
+    brew_init(&b, &s, DEV_FELICITA);
+    brew_set_connected(&b, DEV_FELICITA, true);
+    brew_set_connected(&b, DEV_BOOKOO, true);
+    brew_set_dose(&b, true, 15.0f);
+    brew_set_mode(&b, BREW_MODE_RATIO);
+
+    /* Start neither waits nor tares, and pressure does not stop it. */
+    CHECK(brew_begin(&b, 10000) == (BREW_ACT_TIMER_RESET | BREW_ACT_TIMER_START));
+    CHECK(b.shot == SHOT_RUNNING && brew_elapsed_ms(&b, 12000) == 2000);
+    brew_set_pressure(&b, 9.0f);
+    brew_tick(&b, 20000);
+    brew_set_pressure(&b, 0.0f);
+    brew_tick(&b, 30000);
+    CHECK(brew_tick(&b, 40000) == BREW_ACT_NONE && b.shot == SHOT_RUNNING);
+
+    /* Stop freezes the time but not the weight or ratio. */
+    CHECK(brew_stop(&b, 50000) == BREW_ACT_TIMER_STOP && b.shot == SHOT_PAUSED);
+    CHECK(brew_elapsed_ms(&b, 90000) == 40000);
+    brew_set_weight(&b, DEV_FELICITA, 45.0f);
+    CHECK(NEAR(brew_output_g(&b), 45.0f) && brew_ratio(&b, &ratio) && NEAR(ratio, 3.0f));
+
+    /* An accidental stop costs nothing: the time carries on as if it had not happened. */
+    CHECK(brew_resume(&b) == BREW_ACT_TIMER_START && b.shot == SHOT_RUNNING);
+    CHECK(brew_elapsed_ms(&b, 55000) == 45000);
+
+    /* Finishing keeps the dose, and works without the scale; the menu's reset clears the dose too. */
+    brew_stop(&b, 60000);
+    brew_set_connected(&b, DEV_FELICITA, false);
+    CHECK(brew_finish(&b) == BREW_ACT_TIMER_RESET && b.shot == SHOT_IDLE && b.has_dose);
+    CHECK(brew_reset(&b) == BREW_ACT_TIMER_RESET && !b.has_dose);
+}
+
+static void test_filter_ignores_pressure(void)
 {
     brew_settings_t s = defaults();
     brew_t b;
     brew_init(&b, &s, DEV_FELICITA);
-    brew_set_mode(&b, BREW_MODE_POUR_OVER);
+    brew_set_mode(&b, BREW_MODE_FILTER);
     brew_set_connected(&b, DEV_BOOKOO, true);
+    brew_set_connected(&b, DEV_FELICITA, true);
+    brew_begin(&b, 0);
     brew_set_pressure(&b, 5.0f);
     brew_tick(&b, 0);
-    CHECK(brew_tick(&b, 5000) == BREW_ACT_NONE && b.shot == SHOT_IDLE);
+    CHECK(brew_tick(&b, 5000) == BREW_ACT_NONE && b.shot == SHOT_READY);
     brew_start(&b, 6000);
     brew_set_pressure(&b, 0.0f);
     CHECK(brew_tick(&b, 20000) == BREW_ACT_NONE && b.shot == SHOT_RUNNING);
@@ -404,6 +571,10 @@ static void test_api_live(void)
     b.weight_g[DEV_FELICITA] = 36.0f;
     b.battery_pct[DEV_FELICITA] = 80;
     brew_set_dose(&b, true, 18.0f);
+    b.shot = SHOT_READY;
+    reset_out(&w);
+    api_write_live(&w, &live);
+    CHECK(strstr(s_out, "\"state\":\"ready\",\"elapsed_s\":null") != NULL);
     b.shot = SHOT_PAUSED;
     live.elapsed_ms = 25400;
     live.now_utc = 1797771909;
@@ -457,16 +628,35 @@ static void test_api_shots(void)
     CHECK(strstr(s_out, "35.6]}") != NULL);
     CHECK(strcmp(s_out + s_out_len - 3, "]}\n") == 0);
 
-    r.mode = BREW_MODE_POUR_OVER;
+    r.mode = BREW_MODE_FILTER;
     r.peak_line_d = 52;
     history_push(&h, &r);
     reset_out(&w);
     api_write_shots(&w, &h, 0);
-    CHECK(strstr(s_out, "\"mode\":\"pour_over\"") != NULL);
+    CHECK(strstr(s_out, "\"mode\":\"filter\"") != NULL);
     CHECK(strstr(s_out, "\"peak_flow_g_s\":5.2") != NULL && strstr(s_out, "\"flow_g_s\":[9.0,") != NULL);
     CHECK(strncmp(s_out, "{\"shots\":[{\"number\":3,", 22) == 0);
-    CHECK(strstr(s_out, "\"peak_flow_g_s\":5.2,\"sample_interval_s\"") != NULL); /* no offset on pour-over */
+    CHECK(strstr(s_out, "\"peak_flow_g_s\":5.2,\"sample_interval_s\"") != NULL); /* no offset on filter */
+    reset_out(&w);
+    api_write_shots_csv(&w, &h, 480);
+    CHECK(strstr(s_out, ",filter,28.4,18.0,36.0,2.00,,,5.2\r\n") != NULL);
     history_remove(&h, 3);
+
+    /* Ratio shots have neither pressure nor flow, and an unknown weight is null, not zero. */
+    history_t ratio_only;
+    history_init(&ratio_only);
+    r.mode = BREW_MODE_RATIO;
+    r.sample_count = 2;
+    r.weight_dg[1] = HISTORY_NO_WEIGHT;
+    history_push(&ratio_only, &r);
+    reset_out(&w);
+    api_write_shots(&w, &ratio_only, 0);
+    CHECK(strstr(s_out, "\"mode\":\"ratio\"") != NULL);
+    CHECK(strstr(s_out, "\"ratio\":2.00,\"sample_interval_s\":1,\"weight_g\":[0.0,null]}") != NULL);
+    CHECK(strstr(s_out, "pressure") == NULL && strstr(s_out, "flow") == NULL && strstr(s_out, "peak") == NULL);
+    reset_out(&w);
+    api_write_shots_csv(&w, &ratio_only, 480);
+    CHECK(strstr(s_out, ",ratio,28.4,18.0,36.0,2.00,,,\r\n") != NULL);
 
     reset_out(&w);
     api_write_shots_csv(&w, &h, 480);
@@ -518,7 +708,9 @@ static void test_recorder(void)
     CHECK(out.pressure_offset_dbar == -3);
     CHECK(out.started_at == 1797724800 && out.dose_dg == HISTORY_NO_WEIGHT && out.mode == BREW_MODE_ESPRESSO);
 
-    recorder_begin(&r, 0, DEV_FELICITA, BREW_MODE_POUR_OVER, 0.5f);
+    recorder_begin(&r, 0, DEV_FELICITA, BREW_MODE_FILTER, 0.5f);
+    recorder_sample(&r, 0, 1.0f, NAN);
+    CHECK(r.record.weight_dg[0] == HISTORY_NO_WEIGHT);
     CHECK(r.record.pressure_offset_dbar == 0);
     CHECK(!recorder_finish(&r, 4000, &out));
     CHECK(history_grams_to_dg(true, 18.04f) == 180);
@@ -538,13 +730,17 @@ int main(void)
     test_felicita();
     test_timemore();
     test_auto_start_and_stop();
-    test_paused_shot_waits_for_continue_or_finish();
+    test_paused_shot_waits_for_resume_or_finish();
     test_pressure_offset();
-    test_no_restart_until_pressure_drops();
+    test_nothing_starts_after_finish();
+    test_what_can_start();
+    test_pressure_only_shot_has_no_output();
+    test_ready_starts_on_weight();
     test_auto_start_disabled_and_no_pressure_device();
     test_ratio_and_dose_source();
     test_flow_rate();
-    test_pour_over_never_auto_starts();
+    test_filter_ignores_pressure();
+    test_ratio_mode_is_a_stopwatch();
     if (failures) {
         printf("%d check(s) failed\n", failures);
         return 1;

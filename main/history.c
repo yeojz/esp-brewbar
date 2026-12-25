@@ -77,7 +77,7 @@ void recorder_begin(shot_recorder_t *r, int64_t started_at, uint8_t brew_scale, 
     r->record.started_at = started_at;
     r->record.brew_scale = brew_scale;
     r->record.mode = mode;
-    if (mode != BREW_MODE_POUR_OVER) {
+    if (mode == BREW_MODE_ESPRESSO) {
         r->record.pressure_offset_dbar = (int8_t)lroundf(pressure_offset_bar * 10);
     }
     r->record.legacy_bean_dg = HISTORY_NO_WEIGHT;
@@ -100,7 +100,7 @@ void recorder_sample(shot_recorder_t *r, uint32_t elapsed_ms, float line, float 
     /* Fill any seconds skipped since the last sample so the curve has no gaps. */
     for (uint32_t i = r->record.sample_count; i <= index; i++) {
         r->record.line_d[i] = to_tenths(line);
-        r->record.weight_dg[i] = history_grams_to_dg(true, weight_g);
+        r->record.weight_dg[i] = history_grams_to_dg(!isnan(weight_g), weight_g);
     }
     if (index + 1 > r->record.sample_count) {
         r->record.sample_count = (uint8_t)(index + 1);

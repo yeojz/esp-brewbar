@@ -24,15 +24,35 @@
 #define PRESSURE_MAX_BAR 12
 #define WEIGHT_MIN_AXIS_G 60
 
+/*
+ * The bottom row swaps buttons under the finger: Save gives way to Ready, and Ready to Cancel. Taps this
+ * soon after a swap are ignored, so a double tap never reaches the next button.
+ */
+#define ROW_SETTLE_MS 400
+
+/* How long the timer reads Saved after a shot is saved and the screen cleared. */
+#define SAVED_NOTE_MS 2000
+
+/* The dose steps by 0.1 g, and by 0.5 g once a button has been held for a while. */
+#define DOSE_FAST_AFTER 10
+#define DOSE_MAX_DG 9999
+#define DOSE_ESPRESSO_DG 180
+#define DOSE_FILTER_DG 150
+
+typedef enum {
+    ROW_IDLE,
+    ROW_READY,
+    ROW_RUNNING,
+    ROW_PAUSED,
+} row_t;
+
 typedef struct {
     lv_obj_t *ble_button;
     lv_obj_t *ble_label;
     lv_obj_t *timer_label;
-    lv_obj_t *reset_button;
     lv_obj_t *power_button;
     lv_obj_t *history_button;
-    lv_obj_t *ratio_panel;
-    /* Every button but Start/Stop: dimmed and disabled while a shot runs. */
+    /* Every button above the bottom row: dimmed and disabled from Ready until the shot is finished. */
     lv_obj_t *shot_locked[10];
     int shot_locked_count;
     lv_obj_t *clock_value;
@@ -43,13 +63,18 @@ typedef struct {
     lv_obj_t *brightness_value;
     lv_obj_t *rotation_slider;
     lv_obj_t *rotation_value;
+    lv_obj_t *mode_label;
     lv_obj_t *scale_label;
     lv_obj_t *pressure_value;
     lv_obj_t *pressure_caption;
     lv_obj_t *line_axis_label;
     lv_obj_t *setup_panel;
     lv_obj_t *setup_scale_button[DEV_COUNT]; /* NULL for devices that are not scales */
-    lv_obj_t *setup_mode_button[2];
+    lv_obj_t *setup_mode_button[BREW_MODE_COUNT];
+    lv_obj_t *setup_dose_label;
+    lv_obj_t *setup_from_scale;
+    int dose_repeats; /* steps made by the current hold */
+    brew_mode_t shown_mode;
     lv_obj_t *weight_value;
     lv_obj_t *weight_caption;
     lv_obj_t *ratio_value;
@@ -59,11 +84,23 @@ typedef struct {
     lv_chart_series_t *weight_series;
     lv_obj_t *weight_axis_label;
     lv_obj_t *start_button;
-    /* Bottom row: the four everyday buttons, one wide Stop while brewing, Continue and Finish while paused. */
-    lv_obj_t *idle_row[4];
+    lv_obj_t *start_label;
+    lv_obj_t *dose_button;
+    lv_obj_t *tare_button;
+    /* Bottom row: everyday buttons, then Cancel while ready, Stop while brewing, and Dose, Resume and Save while stopped. */
+    lv_obj_t *idle_row[5];
+    row_t row;
+    uint32_t row_since;
+    lv_obj_t *cancel_button;
+    lv_obj_t *cancel_hint;
     lv_obj_t *stop_button;
-    lv_obj_t *continue_button;
+    lv_obj_t *resume_button;
     lv_obj_t *finish_button;
+    lv_obj_t *finish_label;
+    lv_obj_t *stopped_dose_button;
+    lv_obj_t *dose_from_scale;
+    bool saved_note;
+    uint32_t saved_at;
     lv_obj_t *offset_slider;
     lv_obj_t *offset_value;
 
@@ -157,41 +194,96 @@ static void on_close_settings(lv_event_t *e)
 
 static void refresh_setup(const app_view_t *v);
 
-static void on_toggle_scale(lv_event_t *e)
+static bool row_settled(void)
+{
+    return lv_tick_elaps(s_ui.row_since) >= ROW_SETTLE_MS;
+}
+
+static void on_open_setup(lv_event_t *e)
 {
     refresh_setup(&s_ui.view);
     lv_obj_remove_flag(s_ui.setup_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_ui.setup_panel);
 }
 
+/* Steps through the connected scales; with none connected, opens the devices to connect one. */
+static void on_next_scale(lv_event_t *e)
+{
+    const brew_t *b = &s_ui.view.brew;
+    for (int step = 1; step <= DEV_COUNT; step++) {
+        device_id_t dev = (device_id_t)((b->brew_scale + step) % DEV_COUNT);
+        if (device_desc(dev)->is_scale && b->connected[dev]) {
+            app_select_brew_scale(dev);
+            return;
+        }
+    }
+    on_open_devices(e);
+}
+
 static void on_dose(lv_event_t *e)
 {
-    app_register_dose();
+    if (row_settled()) {
+        app_register_dose();
+    }
 }
 
 static void on_tare(lv_event_t *e)
 {
-    app_tare();
+    if (row_settled()) {
+        app_tare();
+    }
 }
 
-static void on_continue(lv_event_t *e)
+static void on_resume(lv_event_t *e)
 {
-    app_continue();
+    if (row_settled()) {
+        app_resume();
+    }
+}
+
+/* Ratio mode saves nothing, and a shot too short is not worth keeping. */
+static bool will_be_saved(const app_view_t *v)
+{
+    return v->brew.mode != BREW_MODE_RATIO && brew_elapsed_ms(&v->brew, v->now_ms) >= HISTORY_MIN_SHOT_MS;
 }
 
 static void on_finish(lv_event_t *e)
 {
-    app_finish();
+    if (row_settled()) {
+        s_ui.saved_note = will_be_saved(&s_ui.view);
+        s_ui.saved_at = lv_tick_get();
+        app_finish();
+    }
 }
 
-static void on_start_stop(lv_event_t *e)
+static void on_open_dose(lv_event_t *e);
+
+static void on_stopped_dose(lv_event_t *e)
 {
-    app_start_stop();
+    if (row_settled()) {
+        on_open_dose(e);
+    }
 }
 
-static void on_reset(lv_event_t *e)
+static void on_begin(lv_event_t *e)
 {
-    app_reset();
+    if (row_settled()) {
+        app_begin();
+    }
+}
+
+static void on_cancel(lv_event_t *e)
+{
+    if (row_settled()) {
+        app_cancel();
+    }
+}
+
+static void on_stop(lv_event_t *e)
+{
+    if (row_settled()) {
+        app_stop();
+    }
 }
 
 static void lock_during_shot(lv_obj_t *obj)
@@ -282,16 +374,12 @@ static void build_top_bar(lv_obj_t *scr)
     lv_obj_set_style_image_recolor(moon, lv_color_hex(COLOR_STANDBY), 0);
     lv_obj_set_style_image_recolor_opa(moon, LV_OPA_COVER, 0);
     lv_obj_center(moon);
-    lv_obj_set_pos(s_ui.power_button, 312, 8);
-
-    s_ui.reset_button = make_button(scr, 48, 48, LV_SYMBOL_REFRESH, on_reset, NULL, NULL);
-    lv_obj_set_pos(s_ui.reset_button, 368, 8);
+    lv_obj_set_pos(s_ui.power_button, 368, 8);
 
     lv_obj_t *settings = make_button(scr, 48, 48, LV_SYMBOL_SETTINGS, on_open_settings, NULL, NULL);
     lock_during_shot(s_ui.ble_button);
     lock_during_shot(s_ui.history_button);
     lock_during_shot(s_ui.power_button);
-    lock_during_shot(s_ui.reset_button);
     lock_during_shot(settings);
     lv_obj_set_pos(settings, 424, 8);
 }
@@ -363,31 +451,44 @@ static void build_chart(lv_obj_t *scr)
 
 static void build_actions(lv_obj_t *scr)
 {
-    static const char *const labels[] = {"", "Dose", "Tare", "Start"};
-    static lv_event_cb_t const callbacks[] = {on_toggle_scale, on_dose, on_tare, on_start_stop};
-    for (int i = 0; i < 4; i++) {
-        lv_obj_t *label = NULL;
-        lv_obj_t *btn = make_button(scr, 110, 62, labels[i], callbacks[i], NULL, &label);
-        lv_obj_set_pos(btn, 8 + i * 118, 410);
+    static const char *const labels[] = {"", "", "Dose", "Tare", "Ready"};
+    static lv_event_cb_t const callbacks[] = {on_open_setup, on_next_scale, on_dose, on_tare, on_begin};
+    static lv_obj_t **const label_outs[] = {&s_ui.mode_label, &s_ui.scale_label, NULL, NULL, &s_ui.start_label};
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *btn = make_button(scr, i == 4 ? 112 : 80, 62, labels[i], callbacks[i], NULL, label_outs[i]);
+        lv_obj_set_pos(btn, 8 + i * 88, 410);
         s_ui.idle_row[i] = btn;
-        if (i == 0) {
-            s_ui.scale_label = label;
-        } else if (i == 3) {
-            s_ui.start_button = btn;
-            lv_obj_set_style_bg_color(btn, lv_color_hex(COLOR_START), 0);
-        }
     }
-    s_ui.stop_button = make_button(scr, 464, 62, "Stop", on_start_stop, NULL, NULL);
+    s_ui.dose_button = s_ui.idle_row[2];
+    s_ui.tare_button = s_ui.idle_row[3];
+    s_ui.start_button = s_ui.idle_row[4];
+    lv_obj_set_style_bg_color(s_ui.start_button, lv_color_hex(COLOR_START), 0);
+
+    lv_obj_t *label = NULL;
+    s_ui.cancel_button = make_button(scr, 464, 62, "Cancel", on_cancel, NULL, &label);
+    lv_obj_set_pos(s_ui.cancel_button, 8, 410);
+    lv_obj_set_style_bg_color(s_ui.cancel_button, lv_color_hex(COLOR_BUSY), 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(COLOR_BG), 0);
+    lv_obj_align(label, LV_ALIGN_CENTER, 0, -11);
+    s_ui.cancel_hint = make_label(s_ui.cancel_button, &lv_font_montserrat_16, COLOR_BG, "");
+    lv_obj_align(s_ui.cancel_hint, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_add_flag(s_ui.cancel_button, LV_OBJ_FLAG_HIDDEN);
+
+    s_ui.stop_button = make_button(scr, 464, 62, "Stop", on_stop, NULL, NULL);
     lv_obj_set_pos(s_ui.stop_button, 8, 410);
     lv_obj_set_style_bg_color(s_ui.stop_button, lv_color_hex(COLOR_STOP), 0);
     lv_obj_add_flag(s_ui.stop_button, LV_OBJ_FLAG_HIDDEN);
 
-    s_ui.continue_button = make_button(scr, 228, 62, "Continue", on_continue, NULL, NULL);
-    lv_obj_set_pos(s_ui.continue_button, 8, 410);
-    lv_obj_set_style_bg_color(s_ui.continue_button, lv_color_hex(COLOR_START), 0);
-    lv_obj_add_flag(s_ui.continue_button, LV_OBJ_FLAG_HIDDEN);
+    s_ui.resume_button = make_button(scr, 228, 62, "Resume", on_resume, NULL, NULL);
+    lv_obj_set_pos(s_ui.resume_button, 8, 410);
+    lv_obj_set_style_bg_color(s_ui.resume_button, lv_color_hex(COLOR_START), 0);
+    lv_obj_add_flag(s_ui.resume_button, LV_OBJ_FLAG_HIDDEN);
 
-    s_ui.finish_button = make_button(scr, 228, 62, "Finish", on_finish, NULL, NULL);
+    s_ui.stopped_dose_button = make_button(scr, 112, 62, "Dose", on_stopped_dose, NULL, NULL);
+    lv_obj_set_pos(s_ui.stopped_dose_button, 8, 410);
+    lv_obj_add_flag(s_ui.stopped_dose_button, LV_OBJ_FLAG_HIDDEN);
+
+    s_ui.finish_button = make_button(scr, 228, 62, "Save", on_finish, NULL, &s_ui.finish_label);
     lv_obj_set_pos(s_ui.finish_button, 244, 410);
     lv_obj_add_flag(s_ui.finish_button, LV_OBJ_FLAG_HIDDEN);
 }
@@ -399,6 +500,34 @@ static void show_if(lv_obj_t *obj, bool visible)
     } else {
         lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static void set_available(lv_obj_t *button, bool available)
+{
+    lv_obj_set_state(button, LV_STATE_DISABLED, !available);
+    lv_obj_set_style_opa(button, available ? LV_OPA_COVER : LV_OPA_40, 0);
+}
+
+/* Ratio mode has no pressure or flow, so its two tiles share the width. */
+static void layout_for_mode(brew_mode_t mode)
+{
+    bool has_line = mode != BREW_MODE_RATIO;
+    lv_obj_t *weight = lv_obj_get_parent(s_ui.weight_value);
+    lv_obj_t *ratio = lv_obj_get_parent(s_ui.ratio_value);
+    show_if(lv_obj_get_parent(s_ui.pressure_value), has_line);
+    show_if(s_ui.line_axis_label, has_line);
+    lv_chart_hide_series(s_ui.chart, s_ui.pressure_series, !has_line);
+    lv_obj_set_width(weight, has_line ? 150 : 228);
+    lv_obj_set_x(weight, has_line ? 165 : 8);
+    lv_obj_set_width(ratio, has_line ? 150 : 228);
+    lv_obj_set_x(ratio, has_line ? 322 : 244);
+
+    /* With nothing to save there is no dose to add first, so Resume and Reset share the row. */
+    lv_obj_set_width(s_ui.resume_button, has_line ? 168 : 228);
+    lv_obj_set_x(s_ui.resume_button, has_line ? 128 : 8);
+    lv_obj_set_width(s_ui.finish_button, has_line ? 168 : 228);
+    lv_obj_set_x(s_ui.finish_button, has_line ? 304 : 244);
+    s_ui.shown_mode = mode;
 }
 
 /* Overlays */
@@ -466,10 +595,10 @@ typedef struct {
 } setting_row_t;
 
 static setting_row_t s_rows[] = {
-    {SET_AUTO_START, "Start shot when pressure rises", true, 0, 0, NULL, NULL},
+    {SET_AUTO_START, "Ready waits for pressure or a pour", true, 0, 0, NULL, NULL},
     {SET_START_BAR, "Start pressure", false, 2, 30, NULL, NULL},
     {SET_START_HOLD, "Pressure must hold for", false, 1, 20, NULL, NULL},
-    {SET_TARE_ON_START, "Tare scale when shot starts", true, 0, 0, NULL, NULL},
+    {SET_TARE_ON_START, "Tare scale for each shot", true, 0, 0, NULL, NULL},
     {SET_AUTO_STOP, "Stop shot when pressure drops", true, 0, 0, NULL, NULL},
     {SET_STOP_BAR, "Stop pressure", false, 1, 10, NULL, NULL},
     {SET_STOP_HOLD, "Pressure must stay low for", false, 5, 50, NULL, NULL},
@@ -795,11 +924,18 @@ static void build_settings_panel(lv_obj_t *scr)
     s_ui.settings_panel = overlay;
 }
 
-/* Brew setup: which scale and which mode */
+/* Brew setup: the quick choices for the next brew */
 
 static void on_close_setup(lv_event_t *e)
 {
     lv_obj_add_flag(s_ui.setup_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* For starting over after a wrong setup. Closes the page so the cleared screen shows. */
+static void on_reset(lv_event_t *e)
+{
+    app_reset();
+    on_close_setup(e);
 }
 
 static void on_pick_scale(lv_event_t *e)
@@ -816,8 +952,7 @@ static void style_choice(lv_obj_t *button, bool chosen, bool available)
 {
     lv_obj_set_style_bg_color(button, lv_color_hex(chosen ? COLOR_WEIGHT : COLOR_BUTTON), 0);
     lv_obj_set_style_text_color(lv_obj_get_child(button, 0), lv_color_hex(chosen ? COLOR_BG : COLOR_TEXT), 0);
-    lv_obj_set_state(button, LV_STATE_DISABLED, !available);
-    lv_obj_set_style_opa(button, available ? LV_OPA_COVER : LV_OPA_40, 0);
+    set_available(button, available);
 }
 
 static void refresh_setup(const app_view_t *v)
@@ -830,7 +965,15 @@ static void refresh_setup(const app_view_t *v)
                          b->connected[d] || d == (int)b->brew_scale);
         }
     }
-    for (int m = 0; m < 2; m++) {
+    if (b->has_dose) {
+        char buf[16];
+        snprintf(buf, sizeof buf, "%.1f g", b->dose_g);
+        lv_label_set_text(s_ui.setup_dose_label, buf);
+    } else {
+        lv_label_set_text(s_ui.setup_dose_label, "--");
+    }
+    set_available(s_ui.setup_from_scale, b->connected[brew_dose_source(b)]);
+    for (int m = 0; m < BREW_MODE_COUNT; m++) {
         style_choice(s_ui.setup_mode_button[m], (int)b->mode == m, true);
     }
 }
@@ -850,30 +993,64 @@ static lv_obj_t *make_choice_row(lv_obj_t *overlay, const char *title)
     return row;
 }
 
+/* Tapping steps once; holding repeats, and speeds up after the first gram. */
+static void on_dose_step(lv_event_t *e)
+{
+    int direction = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_ui.dose_repeats = 0;
+        return;
+    }
+    if (code == LV_EVENT_CLICKED && s_ui.dose_repeats > 0) {
+        return; /* the end of a hold, not a tap */
+    }
+    if (code == LV_EVENT_LONG_PRESSED_REPEAT) {
+        s_ui.dose_repeats++;
+    }
+    brew_t *b = &s_ui.view.brew;
+    int32_t dg = b->mode == BREW_MODE_ESPRESSO ? DOSE_ESPRESSO_DG : DOSE_FILTER_DG;
+    if (b->has_dose) {
+        dg = (int32_t)lroundf(b->dose_g * 10) + direction * (s_ui.dose_repeats > DOSE_FAST_AFTER ? 5 : 1);
+    }
+    dg = LV_CLAMP(1, dg, DOSE_MAX_DG);
+    app_set_dose(true, dg / 10.0f);
+    /* Shown and stepped from at once, ahead of the next refresh. */
+    brew_set_dose(b, true, dg / 10.0f);
+    refresh_setup(&s_ui.view);
+}
+
+static void make_dose_step(lv_obj_t *row, const char *symbol, int direction)
+{
+    void *arg = (void *)(intptr_t)direction;
+    lv_obj_t *button = make_button(row, 76, 68, symbol, on_dose_step, arg, NULL);
+    lv_obj_add_event_cb(button, on_dose_step, LV_EVENT_PRESSED, arg);
+    lv_obj_add_event_cb(button, on_dose_step, LV_EVENT_LONG_PRESSED_REPEAT, arg);
+}
+
 static void build_setup_panel(lv_obj_t *scr)
 {
     lv_obj_t *overlay = make_overlay(scr, "Brew setup", on_close_setup);
-    lv_obj_t *row = make_choice_row(overlay, "Brew scale");
+    lv_obj_t *reset = make_button(lv_obj_get_child(overlay, 0), 100, 48, "Reset", on_reset, NULL, NULL);
+    lv_obj_align(reset, LV_ALIGN_RIGHT_MID, -110, 0);
+    lv_obj_t *row = make_choice_row(overlay, "Mode");
+    for (int m = 0; m < BREW_MODE_COUNT; m++) {
+        s_ui.setup_mode_button[m] =
+            make_button(row, 145, 68, brew_mode_name((uint8_t)m), on_pick_mode, (void *)(intptr_t)m, NULL);
+    }
+    row = make_choice_row(overlay, "Scale");
     for (int d = 0; d < DEV_COUNT; d++) {
         if (!device_desc(d)->is_scale) {
             continue;
         }
-        lv_obj_t *button = make_button(row, 140, 68, device_desc(d)->label, on_pick_scale, (void *)(intptr_t)d, NULL);
-        lv_label_set_long_mode(lv_obj_get_child(button, 0), LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(lv_obj_get_child(button, 0), 124);
-        lv_obj_set_style_text_align(lv_obj_get_child(button, 0), LV_TEXT_ALIGN_CENTER, 0);
-        s_ui.setup_scale_button[d] = button;
+        s_ui.setup_scale_button[d] =
+            make_button(row, 223, 68, device_desc(d)->label, on_pick_scale, (void *)(intptr_t)d, NULL);
     }
-    row = make_choice_row(overlay, "Mode");
-    static const char *const modes[2] = {"Espresso", "Pour-over"};
-    for (int m = 0; m < 2; m++) {
-        s_ui.setup_mode_button[m] = make_button(row, 140, 68, modes[m], on_pick_mode, (void *)(intptr_t)m, NULL);
-    }
-    lv_obj_t *note = make_label(overlay, &lv_font_montserrat_16, COLOR_MUTED,
-                                "Pour-over shows flow in g/s instead of pressure, and never starts or stops "
-                                "by itself: use Start and Stop.");
-    lv_obj_set_width(note, LV_PCT(100));
-    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+    row = make_choice_row(overlay, "Dose");
+    make_dose_step(row, LV_SYMBOL_MINUS, -1);
+    make_button(row, 124, 68, "--", on_open_dose, NULL, &s_ui.setup_dose_label);
+    make_dose_step(row, LV_SYMBOL_PLUS, 1);
+    s_ui.setup_from_scale = make_button(row, 150, 68, "Use scale", on_dose, NULL, NULL);
     s_ui.setup_panel = overlay;
 }
 
@@ -902,7 +1079,11 @@ static void on_open_dose(lv_event_t *e)
     const brew_t *b = &s_ui.view.brew;
     fill_dose_field(b->has_dose, b->dose_g);
     lv_obj_add_state(s_ui.dose_field, LV_STATE_FOCUSED);
+    /* Once a shot has run, the brew scale holds the cup, not the dose. */
+    device_id_t source = brew_dose_source(b);
+    set_available(s_ui.dose_from_scale, b->connected[source] && !(brew_busy(b) && source == b->brew_scale));
     lv_obj_remove_flag(s_ui.dose_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_ui.dose_panel);
 }
 
 static void on_close_dose(lv_event_t *e)
@@ -954,6 +1135,7 @@ static void build_dose_panel(lv_obj_t *scr)
 
     lv_obj_t *from_scale = make_button(row, 180, 56, "From scale", on_dose_from_scale, NULL, NULL);
     lv_obj_align(from_scale, LV_ALIGN_RIGHT_MID, 0, 0);
+    s_ui.dose_from_scale = from_scale;
 
     lv_obj_t *keyboard = lv_keyboard_create(overlay);
     lv_keyboard_set_mode(keyboard, LV_KEYBOARD_MODE_NUMBER);
@@ -992,10 +1174,10 @@ static void record_samples(const app_view_t *v)
         return;
     }
     float weight = b->weight_g[b->brew_scale];
-    /* The orange line is pressure for espresso and flow for pour-over, both on a 0 to 12 scale. */
-    float line = b->mode == BREW_MODE_POUR_OVER ? brew_flow_g_s(b, v->now_ms) : b->pressure_bar;
-    int32_t pressure_point = (int32_t)lroundf(line * 10);
-    int32_t weight_point = (int32_t)lroundf(weight * 10);
+    /* The orange line is pressure for espresso and flow for filter, both on a 0 to 12 scale. */
+    float line = b->mode == BREW_MODE_FILTER ? brew_flow_g_s(b, v->now_ms) : b->pressure_bar;
+    int32_t pressure_point = b->mode == BREW_MODE_RATIO ? LV_CHART_POINT_NONE : (int32_t)lroundf(line * 10);
+    int32_t weight_point = b->connected[b->brew_scale] ? (int32_t)lroundf(weight * 10) : LV_CHART_POINT_NONE;
     for (int32_t i = s_ui.last_sample + 1; i <= index; i++) {
         lv_chart_set_series_value_by_id(s_ui.chart, s_ui.pressure_series, i, pressure_point);
         lv_chart_set_series_value_by_id(s_ui.chart, s_ui.weight_series, i, weight_point);
@@ -1031,50 +1213,54 @@ static void refresh_main(const app_view_t *v)
     lv_obj_set_style_text_color(s_ui.ble_label, lv_color_hex(ble_color), 0);
 
     bool running = b->shot == SHOT_RUNNING;
-    bool in_shot = running || b->shot == SHOT_PAUSED;
+    bool ready_to_start = b->shot == SHOT_READY;
+    bool busy = brew_busy(b);
     for (int i = 0; i < s_ui.shot_locked_count; i++) {
-        lv_obj_set_state(s_ui.shot_locked[i], LV_STATE_DISABLED, in_shot);
-        lv_obj_set_style_opa(s_ui.shot_locked[i], in_shot ? LV_OPA_40 : LV_OPA_COVER, 0);
+        set_available(s_ui.shot_locked[i], !busy);
     }
-    /* The ratio and timer stay readable but cannot open anything over the graph mid-shot. */
-    if (in_shot) {
-        lv_obj_remove_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
+    /* The timer stays readable but cannot open anything over the graph mid-shot. */
+    if (busy) {
         lv_obj_remove_flag(s_ui.timer_label, LV_OBJ_FLAG_CLICKABLE);
-        ui_splash_close(); /* a shot can start by itself while it is open */
+        ui_splash_close(); /* Ready can be tapped just before it opens */
     } else {
-        lv_obj_add_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(s_ui.timer_label, LV_OBJ_FLAG_CLICKABLE);
     }
 
     snprintf(buf, sizeof buf, "%.1f s", brew_elapsed_ms(b, v->now_ms) / 1000.0);
-    lv_label_set_text(s_ui.timer_label, buf);
+    bool saved = !busy && s_ui.saved_note && lv_tick_elaps(s_ui.saved_at) < SAVED_NOTE_MS;
+    s_ui.saved_note = saved;
+    lv_label_set_text(s_ui.timer_label, ready_to_start ? "Ready" : saved ? "Saved" : buf);
+    uint32_t timer_color = ready_to_start ? COLOR_BUSY : saved ? COLOR_READY : COLOR_TEXT;
+    lv_obj_set_style_text_color(s_ui.timer_label, lv_color_hex(timer_color), 0);
 
-    /* The scale being brewed on and the mode, e.g. "Arc | ESP": teal when the scale is connected, grey if not. */
-    bool pour_over = b->mode == BREW_MODE_POUR_OVER;
-    snprintf(buf, sizeof buf, "%s | %s", device_desc(b->brew_scale)->short_label, pour_over ? "PO" : "ESP");
-    lv_label_set_text(s_ui.scale_label, buf);
+    if (b->mode != s_ui.shown_mode) {
+        layout_for_mode(b->mode);
+    }
+    /* The scale is teal when connected, grey if not. */
+    bool filter = b->mode == BREW_MODE_FILTER;
+    lv_label_set_text(s_ui.mode_label, brew_mode_short_name((uint8_t)b->mode));
+    lv_label_set_text(s_ui.scale_label, device_desc(b->brew_scale)->short_label);
     lv_obj_set_style_text_color(s_ui.scale_label,
                                 lv_color_hex(b->connected[b->brew_scale] ? COLOR_WEIGHT : COLOR_MUTED), 0);
 
-    lv_label_set_text(s_ui.pressure_caption, pour_over ? "Flow, g/s" : "Pressure, bar");
-    lv_label_set_text(s_ui.line_axis_label, pour_over ? "12 g/s" : "12 bar");
-    bool line_known = pour_over ? b->connected[b->brew_scale] : b->connected[DEV_BOOKOO];
+    lv_label_set_text(s_ui.pressure_caption, filter ? "Flow, g/s" : "Pressure, bar");
+    lv_label_set_text(s_ui.line_axis_label, filter ? "12 g/s" : "12 bar");
+    bool line_known = filter ? b->connected[b->brew_scale] : b->connected[DEV_BOOKOO];
     if (line_known) {
-        snprintf(buf, sizeof buf, "%.1f", pour_over ? brew_flow_g_s(b, v->now_ms) : b->pressure_bar);
+        snprintf(buf, sizeof buf, "%.1f", filter ? brew_flow_g_s(b, v->now_ms) : b->pressure_bar);
         lv_label_set_text(s_ui.pressure_value, buf);
     } else {
         lv_label_set_text(s_ui.pressure_value, "--");
     }
 
-    if (b->connected[b->brew_scale] || b->has_brew) {
+    bool output_known = brew_output_known(b);
+    if (output_known) {
         snprintf(buf, sizeof buf, "%.1f", brew_output_g(b));
         lv_label_set_text(s_ui.weight_value, buf);
     } else {
         lv_label_set_text(s_ui.weight_value, "--");
     }
-    /* A paused shot is not saved yet, and one too short to keep never is. */
-    bool saved = b->shot == SHOT_DONE && brew_elapsed_ms(b, v->now_ms) >= HISTORY_MIN_SHOT_MS;
-    lv_label_set_text(s_ui.weight_caption, !b->has_brew ? "Weight, g" : saved ? "Output, g (saved)" : "Output, g");
+    lv_label_set_text(s_ui.weight_caption, b->has_brew ? "Output, g" : "Weight, g");
 
     float ratio;
     if (brew_ratio(b, &ratio)) {
@@ -1083,20 +1269,45 @@ static void refresh_main(const app_view_t *v)
     } else {
         lv_label_set_text(s_ui.ratio_value, "--");
     }
+    char out[16] = "--";
+    if (output_known) {
+        snprintf(out, sizeof out, "%.1f g", brew_output_g(b));
+    }
     float dose;
     if (brew_dose_g(b, &dose)) {
-        snprintf(buf, sizeof buf, "Dose %.1f g\nOut %.1f g", dose, brew_output_g(b));
+        snprintf(buf, sizeof buf, "Dose %.1f g\nOut %s", dose, out);
     } else {
-        snprintf(buf, sizeof buf, "Out %.1f g", brew_output_g(b));
+        snprintf(buf, sizeof buf, "Out %s", out);
     }
     lv_label_set_text(s_ui.ratio_detail, buf);
 
     bool paused = b->shot == SHOT_PAUSED;
-    for (int i = 0; i < 4; i++) {
-        show_if(s_ui.idle_row[i], !running && !paused);
+    row_t row = ready_to_start ? ROW_READY : running ? ROW_RUNNING : paused ? ROW_PAUSED : ROW_IDLE;
+    if (row != s_ui.row) {
+        s_ui.row = row;
+        s_ui.row_since = lv_tick_get();
+    }
+    for (int i = 0; i < 5; i++) {
+        show_if(s_ui.idle_row[i], !busy);
+    }
+    /* Start when it would begin at once, Ready when it would wait for pressure or a pour. */
+    bool starts_at_once =
+        brew_wait(b) == BREW_WAIT_NONE && (brew_can_start(b) || b->mode == BREW_MODE_RATIO);
+    lv_label_set_text(s_ui.start_label, starts_at_once ? "Start" : "Ready");
+    set_available(s_ui.start_button, brew_can_start(b));
+    set_available(s_ui.dose_button, b->connected[brew_dose_source(b)]);
+    set_available(s_ui.tare_button, b->connected[b->brew_scale]);
+    show_if(s_ui.cancel_button, ready_to_start);
+    if (ready_to_start) {
+        const char *hint = b->ready_wait == BREW_WAIT_WEIGHT ? "Starts when you pour"
+                           : b->connected[DEV_BOOKOO]        ? "Starts when pressure rises"
+                                                             : "Waiting for the Bookoo to reconnect";
+        lv_label_set_text(s_ui.cancel_hint, hint);
     }
     show_if(s_ui.stop_button, running);
-    show_if(s_ui.continue_button, paused);
+    show_if(s_ui.stopped_dose_button, paused && b->mode != BREW_MODE_RATIO);
+    lv_label_set_text(s_ui.finish_label, will_be_saved(v) ? "Save" : "Reset");
+    show_if(s_ui.resume_button, paused);
     show_if(s_ui.finish_button, paused);
 }
 
@@ -1182,6 +1393,7 @@ void ui_start(void)
     build_readouts(scr);
     build_chart(scr);
     build_actions(scr);
+    layout_for_mode(BREW_MODE_ESPRESSO);
     build_devices_panel(scr);
     build_settings_panel(scr);
     build_dose_panel(scr);
@@ -1190,10 +1402,6 @@ void ui_start(void)
     ui_wifi_build(scr);
     ui_clock_build(scr);
     ui_splash_show();
-
-    s_ui.ratio_panel = lv_obj_get_parent(s_ui.ratio_value);
-    lv_obj_add_flag(s_ui.ratio_panel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_ui.ratio_panel, on_open_dose, LV_EVENT_CLICKED, NULL);
 
     app_tick(&s_ui.view);
     s_ui.chart_shot_id = s_ui.view.brew.shot_id;

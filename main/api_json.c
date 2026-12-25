@@ -80,12 +80,12 @@ static void put_time(api_writer_t *w, const char *key, int64_t utc, int offset_m
 static const char *shot_state_name(shot_state_t state)
 {
     switch (state) {
+    case SHOT_READY:
+        return "ready";
     case SHOT_RUNNING:
         return "running";
     case SHOT_PAUSED:
         return "paused";
-    case SHOT_DONE:
-        return "done";
     default:
         return "idle";
     }
@@ -93,7 +93,8 @@ static const char *shot_state_name(shot_state_t state)
 
 static const char *mode_key(uint8_t mode)
 {
-    return mode == BREW_MODE_POUR_OVER ? "pour_over" : "espresso";
+    static const char *const keys[BREW_MODE_COUNT] = {"espresso", "filter", "ratio"};
+    return mode < BREW_MODE_COUNT ? keys[mode] : "unknown";
 }
 
 static const char *scale_key(uint8_t dev)
@@ -108,7 +109,7 @@ void api_write_live(api_writer_t *w, const api_live_t *live)
     put_time(w, "time", live->now_utc, live->utc_offset_min);
     put(w, ",\"standby\":%s,\"mode\":\"%s\"", live->standby ? "true" : "false", mode_key((uint8_t)b->mode));
     put(w, ",\"shot\":{\"state\":\"%s\",", shot_state_name(b->shot));
-    put_number(w, "elapsed_s", b->shot != SHOT_IDLE, live->elapsed_ms / 1000.0, 1);
+    put_number(w, "elapsed_s", b->shot != SHOT_IDLE && b->shot != SHOT_READY, live->elapsed_ms / 1000.0, 1);
     put(w, "},");
     put_number(w, "pressure_bar", b->connected[DEV_BOOKOO], b->pressure_bar, 2);
     put(w, ",\"brew_scale\":\"%s\",", scale_key((uint8_t)b->brew_scale));
@@ -118,7 +119,7 @@ void api_write_live(api_writer_t *w, const api_live_t *live)
     put(w, ",");
     put_number(w, "dose_g", b->has_dose, b->dose_g, 1);
     put(w, ",");
-    bool output_known = b->has_brew || b->connected[b->brew_scale];
+    bool output_known = brew_output_known(b);
     put_number(w, "output_g", output_known, brew_output_g(b), 1);
     float ratio = 0;
     bool has_ratio = output_known && brew_ratio(b, &ratio);
@@ -151,20 +152,32 @@ void api_write_shots(api_writer_t *w, const history_t *h, int utc_offset_min)
         bool has_ratio = history_ratio(r, &ratio);
         put(w, ",");
         put_number(w, "ratio", has_ratio, ratio, 2);
-        /* Espresso shots carry a pressure curve, pour-overs a flow curve. */
-        const char *line = r->mode == BREW_MODE_POUR_OVER ? "flow_g_s" : "pressure_bar";
-        put(w, ",\"peak_%s\":%.1f,", line, r->peak_line_d / 10.0);
-        if (r->mode != BREW_MODE_POUR_OVER) {
+        /* Espresso shots carry a pressure curve, filter brews a flow curve, ratio brews neither. */
+        const char *line = r->mode == BREW_MODE_FILTER ? "flow_g_s" : "pressure_bar";
+        bool has_line = r->mode != BREW_MODE_RATIO;
+        put(w, ",");
+        if (has_line) {
+            put(w, "\"peak_%s\":%.1f,", line, r->peak_line_d / 10.0);
+        }
+        if (r->mode == BREW_MODE_ESPRESSO) {
             /* Already added to the pressures; subtract it for the raw sensor readings. */
             put(w, "\"pressure_offset_bar\":%.1f,", r->pressure_offset_dbar / 10.0);
         }
-        put(w, "\"sample_interval_s\":1,\"%s\":[", line);
-        for (int s = 0; s < r->sample_count; s++) {
-            put(w, "%s%.1f", s ? "," : "", r->line_d[s] / 10.0);
+        put(w, "\"sample_interval_s\":1,");
+        if (has_line) {
+            put(w, "\"%s\":[", line);
+            for (int s = 0; s < r->sample_count; s++) {
+                put(w, "%s%.1f", s ? "," : "", r->line_d[s] / 10.0);
+            }
+            put(w, "],");
         }
-        put(w, "],\"weight_g\":[");
+        put(w, "\"weight_g\":[");
         for (int s = 0; s < r->sample_count; s++) {
-            put(w, "%s%.1f", s ? "," : "", r->weight_dg[s] / 10.0);
+            if (r->weight_dg[s] == HISTORY_NO_WEIGHT) {
+                put(w, "%snull", s ? "," : "");
+            } else {
+                put(w, "%s%.1f", s ? "," : "", r->weight_dg[s] / 10.0);
+            }
         }
         put(w, "]}");
     }
@@ -196,8 +209,10 @@ void api_write_shots_csv(api_writer_t *w, const history_t *h, int utc_offset_min
         if (history_ratio(r, &ratio)) {
             put(w, "%.2f", ratio);
         }
-        if (r->mode == BREW_MODE_POUR_OVER) {
+        if (r->mode == BREW_MODE_FILTER) {
             put(w, ",,,%.1f\r\n", r->peak_line_d / 10.0);
+        } else if (r->mode == BREW_MODE_RATIO) {
+            put(w, ",,,\r\n");
         } else {
             put(w, ",%.1f,%.1f,\r\n", r->peak_line_d / 10.0, r->pressure_offset_dbar / 10.0);
         }

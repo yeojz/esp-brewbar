@@ -4,7 +4,8 @@ How the board behaves, screen by screen. For setup, see the [README](../README.m
 
 - [Main screen](#main-screen)
 - [A shot from start to finish](#a-shot-from-start-to-finish)
-- [Automatic start and stop](#automatic-start-and-stop)
+- [Ratio mode](#ratio-mode)
+- [Ready and automatic stop](#ready-and-automatic-stop)
 - [Pressure offset](#pressure-offset)
 - [Brew setup](#brew-setup)
 - [Devices](#devices)
@@ -27,41 +28,71 @@ The top bar, left to right:
 | Bluetooth | Opens the devices. Shows how many are connected, such as 2/3: green when all are, amber while searching |
 | List | Opens the shot history |
 | Moon | Goes to standby |
-| Circular arrows | Clears the dose, output, graph and timer |
 | Gear | Opens the settings |
 
-The ratio is output divided by dose. Tap it to type the dose or take it from the scale.
+The ratio is output divided by dose. In ratio mode the pressure tile and line are hidden.
 
 The graph covers 90 seconds. Pressure or flow is orange, on a 0 to 12 scale. Weight is teal, on a scale that starts
 at 60 g and grows.
 
-The bottom row holds four buttons:
+The bottom row holds five buttons:
 
-- **Brew setup** shows the scale and mode, such as Arc | ESP. It is teal when that scale is connected.
+- **Mode** (Esp, Filter or Ratio) opens the [brew setup](#brew-setup).
+- **Scale** (Arc or B3L) switches to the next connected scale. It is teal when the scale is connected. With no
+  scale connected, it opens the devices.
 - **Dose** saves the weight on the Timemore, or on the brew scale when the Timemore is not connected.
 - **Tare** zeroes the brew scale.
-- **Start** begins a shot.
+- **Ready** waits for the shot to begin. It reads Start when there is nothing to wait for, and then begins at once.
+  It is disabled until something can be recorded: the chosen scale or, for espresso, the Bookoo. In ratio mode it
+  is always [Start](#ratio-mode).
 
 ## A shot from start to finish
 
-1. **Brewing.** The bottom row becomes a single Stop button. The top bar and the ratio are disabled.
-2. **Paused.** Stopping, by hand or automatically, freezes the output and offers Continue and Finish. Nothing
+1. **Ready.** The graph clears and the bottom row becomes a single Cancel button. The top bar is disabled until
+   the shot is finished or cancelled.
+2. **Brewing.** The shot starts and the row becomes a single Stop button.
+3. **Stopped.** Stopping, by hand or automatically, freezes the output and graph for as long as you like. Nothing
    starts or stops by itself, so a lever machine's chamber can be cleared.
-3. **Continue** resumes the same shot. Its time counts from the original start, including the pause.
-4. **Finish** saves the shot. Its time ends at the last stop.
+4. **Resume** carries on with the same shot, for a stop that came too early. Its time counts from the original start,
+   including the pause. The scale's own timer may leave the pause out.
+5. **Save** adds the shot to the history and clears the screen for the next one, keeping the dose. Its time ends at the
+   last stop. Nothing starts again until you tap Ready.
 
-A shot left paused is not saved until you tap Finish.
+If you forgot the dose, tap **Dose** while stopped to type it before saving. From scale is available there only if the
+Timemore is not the scale holding the cup.
 
-## Automatic start and stop
+A shot under five seconds is not worth keeping, so Save reads Reset and only clears it. A shot left stopped is not saved
+until you tap Save.
 
-These rules need the Bookoo and espresso mode. The thresholds are in Settings.
+Taps within 0.4 seconds of the bottom row changing are ignored, so a double tap does not press the next button.
 
-- **Start:** pressure stays above the start pressure for the hold time. This also restarts the scale's timer and,
-  if enabled, tares the scale.
-- **Stop:** pressure stays below the stop pressure for the stop time. The first five seconds are ignored, so a dip
-  during pre-infusion does not end the shot.
-- **After Continue:** automatic stop waits for pressure to build again.
-- **After Finish:** pressure must drop before another shot can start.
+An espresso shot recorded without the scale is saved with its output and ratio unknown.
+
+## Ratio mode
+
+Ratio is a live display for the scale. Nothing is saved to the history, and nothing starts by itself.
+
+Start begins the timer at once, along with the scale's own, and does not tare. Stop offers Resume, for an accidental stop,
+and Reset, which clears the timer and graph and keeps the dose. The graph stops with the timer; weight and ratio stay
+live.
+
+## Ready and automatic stop
+
+Nothing starts by itself until you tap Ready. What it waits for depends on the mode:
+
+- **Espresso, with the Bookoo:** pressure stays above the start pressure for the hold time. If pressure is already
+  up, the shot starts straight away. The scale is tared as the shot starts.
+- **Filter:** 2 g or more lands on the scale and stays there. The scale is tared when you tap Ready, so put
+  the cup or brewer on first. Lifting it and putting it back does not start the shot, but adding something does.
+  If the scale disconnects, Ready is cancelled.
+- **Espresso without the Bookoo:** there is nothing to wait for, so the button reads Start.
+
+Two settings change this: with "Ready waits for pressure or a pour" off, the button always reads Start; with "Tare
+scale for each shot" off, a pour is measured from the weight already on the scale. Neither affects ratio mode.
+
+Espresso also stops by itself, if the Bookoo is connected, when pressure stays below the stop pressure for the stop
+time. The first five seconds are ignored, so a dip during pre-infusion does not end the shot. After Resume, it waits
+for pressure to build again. Stop filter brews by hand.
 
 ## Pressure offset
 
@@ -76,12 +107,18 @@ Changing the offset does not alter saved shots.
 
 ## Brew setup
 
-<img src="images/setup.png" width="320" alt="Brew setup with scale and mode choices">
+<img src="images/setup.png" width="320" alt="Brew setup with mode, scale and dose">
 
-Pick the brew scale, from those connected, and the mode. Both are kept across restarts and never change by
-themselves.
+Changes apply at once.
 
-Pour-over shows flow instead of pressure: the weight gained over the last second. Start and stop it by hand.
+- **Mode.** Espresso shows pressure. Filter shows flow instead: the weight gained over the last second. Ratio shows
+  weight and ratio only, with a stopwatch.
+- **Scale.** Pick from those connected.
+- **Dose.** Step by 0.1 g, or hold to go faster. Tap the number to type it. Use scale does the same as the Dose button.
+
+**Reset**, at the top, starts over after a wrong setup: it clears the dose and the screen, but not saved shots.
+
+The mode and scale are kept across restarts and never change by themselves.
 
 ## Devices
 
@@ -98,15 +135,14 @@ To give it back, forget it on the board while it is connected, which also tells 
 The last five shots of at least five seconds are kept, and a sixth replaces the oldest. Each has its start time,
 mode, duration, dose, output, ratio, peak, pressure offset, and a curve of one point per second for up to 90 seconds.
 
-A dose entered after Finish still reaches that shot until the next shot or a reset. Delete one shot with the bin
-icon in its details, or all of them with Clear.
+Delete one shot with the bin icon in its details, or all of them with Clear.
 
 ## Standby
 
-<img src="images/standby.png" width="320" alt="Standby clock with a Start brewing button">
+<img src="images/standby.png" width="320" alt="Standby clock with Esp, Filter and Ratio buttons">
 
-Standby disconnects the devices, stops scanning, dims the screen and shows the time. Start brewing reconnects the
-saved devices. The board stays in standby across restarts.
+Standby disconnects the devices, stops scanning, dims the screen and shows the time. Esp, Filter and Ratio
+reconnect the saved devices and open the main screen in that mode. The board stays in standby across restarts.
 
 ## Wi-Fi and time
 
@@ -127,8 +163,10 @@ The endpoints are listed in the [README](../README.md#web-page-and-api).
 
 - An unknown value, such as pressure with the Bookoo disconnected, is `null` in JSON and empty in CSV.
 - JSON times come as seconds since 1970 (UTC) and as local ISO 8601 text. CSV has the local time only.
-- Shots are listed newest first. Espresso shots carry `pressure_bar` and `pressure_offset_bar`; pour-over shots
-  carry `flow_g_s`.
+- Shots are listed newest first. Espresso shots carry `pressure_bar` and `pressure_offset_bar`; filter shots
+  carry `flow_g_s`; shots saved in ratio mode by earlier builds
+  carry weight only.
+- `mode` is `espresso`, `filter` or `ratio`. The shot `state` is `idle`, `ready`, `running` or `paused`.
 - `format` accepts `json` (the default) or `csv`. Anything else returns status 400.
 
 ```bash

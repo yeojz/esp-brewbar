@@ -26,10 +26,14 @@ void app_tick(app_view_t *view);
 /* A copy of the current state with no side effects, for readers other than the screen. */
 void app_view(app_view_t *view);
 
-/* Starts a shot, or pauses a running one; ignored while paused. */
-void app_start_stop(void);
-/* Resume or end a paused shot. Finish saves it to the history. */
-void app_continue(void);
+/* Gets ready for a shot, or starts it when there is nothing to wait for. */
+void app_begin(void);
+/* Leaves ready without starting a shot. */
+void app_cancel(void);
+/* Pauses a running shot. */
+void app_stop(void);
+/* Resume or end a paused shot. Finish saves it to the history, except in ratio mode, and clears it. */
+void app_resume(void);
 void app_finish(void);
 
 /* Added to pressure readings to match a reference gauge; saved. */
@@ -40,7 +44,7 @@ void app_tare(void);
 void app_register_dose(void);
 void app_set_dose(bool has_dose, float dose_g);
 void app_reset(void);
-/* Both are ignored while a shot is running. */
+/* Both are ignored while ready, running or paused. */
 void app_select_brew_scale(device_id_t dev);
 void app_set_mode(brew_mode_t mode);
 void app_update_brew_settings(const brew_settings_t *settings);

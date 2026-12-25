@@ -7,15 +7,16 @@ and shows pressure, weight, ratio and a live graph on one screen.
 
 <p>
   <img src="docs/images/brewing.png" width="24%" alt="Espresso shot in progress with pressure, weight, ratio and a live graph">
-  <img src="docs/images/pour-over.png" width="24%" alt="Pour-over in progress with flow rate and weight">
+  <img src="docs/images/pour-over.png" width="24%" alt="Filter brew in progress with flow rate and weight">
   <img src="docs/images/shot-detail.png" width="24%" alt="Saved shot with its values and graph">
-  <img src="docs/images/standby.png" width="24%" alt="Standby clock with the time, date and a Start brewing button">
+  <img src="docs/images/standby.png" width="24%" alt="Standby clock with the time, date and a button for each brew mode">
 </p>
 
 ## Features
 
-- Live pressure, weight, ratio and graph for espresso; flow rate instead of pressure for pour-over
-- Automatic start and stop from pressure, with Continue and Finish so a false stop never loses a shot
+- Three modes: espresso with pressure, filter with flow rate, and ratio as a plain display with a stopwatch
+- Ready waits for pressure or your first pour, so nothing records by accident
+- Automatic stop when pressure drops, with Resume and Save so a false stop never loses a shot
 - Dose from the scale or typed in
 - Last five shots saved on the board, with graphs
 - Read-only web page and JSON/CSV API on your local network
@@ -32,7 +33,8 @@ The firmware runs on the [Waveshare ESP32-S3-Touch-LCD-4B](https://www.waveshare
 | Felicita Arc | Weight |
 | Timemore Basic 3 Link | Weight |
 
-Pour-over needs only a scale. For espresso without the Bookoo, start and stop shots by hand.
+Filter and ratio brews need a scale. Espresso works with the Bookoo, a scale or both; without the Bookoo, start and
+stop shots by hand.
 
 ## Getting started
 
@@ -52,8 +54,9 @@ idf.py -p <port> flash monitor
 Then, on the board:
 
 1. Tap the Bluetooth button, switch on your devices and connect them.
-2. Tap the brew setup button (bottom left) to pick the scale and espresso or pour-over.
-3. Optionally, join Wi-Fi in Settings to set the clock and open the web page.
+2. Tap the mode button (bottom left) to pick the mode and scale and set the dose.
+3. Tap Ready, then brew.
+4. Optionally, join Wi-Fi in Settings to set the clock and open the web page.
 
 If the Timemore will not connect, remove it from your phone first: it pairs with one device at a time.
 
@@ -74,7 +77,7 @@ It accepts GET requests only and cannot control the board. There is no login, so
 
 ## Documentation
 
-The [behaviour guide](docs/behaviour.md) covers each screen, the automatic start and stop rules, the pressure
+The [behaviour guide](docs/behaviour.md) covers each screen, what Ready waits for, automatic stop, the pressure
 offset, what is saved and the API's conventions.
 
 ## Development
